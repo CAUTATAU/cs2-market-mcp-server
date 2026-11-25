@@ -171,3 +171,11 @@ def test_abandoned_clients_are_pruned(client):
     with connect() as c:
         ids = [r[0] for r in c.execute("SELECT client_id FROM oauth_clients")]
     assert first["client_id"] not in ids and len(ids) == 1 and oauth.MAX_CLIENTS >= 100
+
+
+def test_owner_can_grant_write_when_client_asked_only_read(client):
+    # claude.ai-style clients request only what the resource metadata advertises (read).
+    reg = _register(client)
+    req, verifier = _authorize(client, reg, scope="pricempire:read")
+    code = parse_qs(urlparse(_approve(client, req, write=True).headers["location"]).query)["code"][0]
+    assert set(_token(client, reg, code, verifier)["scope"].split()) == {"pricempire:read", "pricempire:write"}

@@ -164,9 +164,8 @@ class Provider:
         if not pending:
             return _page("Pedido expirado ou inválido. Volte ao app e clique em Conectar de novo.", status=400)
         client = await self.get_client(pending["client_id"])
-        requested = pending.get("scopes") or SCOPES
         if request.method == "GET":
-            return _form(req, client, requested, pending["redirect_uri"])
+            return _form(req, client, pending["redirect_uri"])
         ip = _client_ip(request)
 
         with closing(_conn()) as c:
@@ -177,10 +176,11 @@ class Provider:
                 return _page("Muitas senhas erradas. Tente de novo em 15 minutos.", status=429)
             if not hmac.compare_digest(str(form.get("password", "")).encode(), self._password.encode()):
                 self._fail(c, ip)
-                return _form(req, client, requested, pending["redirect_uri"], error="Senha incorreta.", status=401)
+                return _form(req, client, pending["redirect_uri"], error="Senha incorreta.", status=401)
         if not self._take("pending", req):
             return _page("Pedido já usado ou expirado.", status=400)
-        scopes = [READ] + ([WRITE] if WRITE in requested and form.get("write") == "1" else [])
+        # The owner decides on write here: clients only request what the resource metadata advertises (read).
+        scopes = [READ] + ([WRITE] if form.get("write") == "1" else [])
         code = secrets.token_urlsafe(32)
         self._put("code", code, pending["client_id"], {
             "scopes": scopes, "code_challenge": pending["code_challenge"], "redirect_uri": pending["redirect_uri"],
@@ -212,12 +212,11 @@ def _page(msg, status=200):
     return HTMLResponse(f"{_HEAD}<p>{html.escape(msg)}</p>", status_code=status, headers=_NO_FRAME)
 
 
-def _form(req, client, requested, redirect_uri, error="", status=200):
+def _form(req, client, redirect_uri, error="", status=200):
     name = html.escape((client.client_name if client else None) or "app sem nome")
     # Show where the code will actually go: the name is self-declared by whoever registered the client.
     host = html.escape(urlparse(redirect_uri).netloc or redirect_uri)
     redirect = html.escape(redirect_uri)
-    write = WRITE in requested
     return HTMLResponse(
         f"{_HEAD}<h2>Autorizar acesso ao MCP Pricempire</h2>"
         f"<p>Um app que se apresenta como <b>{name}</b> quer acessar seus dados de skins.</p>"
@@ -227,7 +226,7 @@ def _form(req, client, requested, redirect_uri, error="", status=200):
         f"<form method=post><input type=hidden name=req value='{html.escape(req)}'>"
         "<p>✅ Ler preços, oportunidades, portfólio e alertas</p>"
         + (f"<p><label><input type=checkbox name=write value=1> Também permitir alterar: registrar trades, "
-           "criar/remover alertas, importar inventário e gastar cota com atualização manual</label></p>" if write else "")
+           "criar/remover alertas, importar inventário e gastar cota com atualização manual</label></p>")
         + "<p><input type=password name=password placeholder='Senha do dono' autofocus required></p>"
         "<button name=action value=approve>Autorizar</button><button name=action value=deny formnovalidate>Negar</button>"
         "</form>", status_code=status, headers=_NO_FRAME)
