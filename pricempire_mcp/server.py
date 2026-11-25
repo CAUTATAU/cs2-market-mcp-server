@@ -22,9 +22,13 @@ log = logging.getLogger("pricempire_mcp")
 HTTP = os.environ.get("MCP_TRANSPORT") == "http"
 _auth = {}
 if HTTP:
-    _base = os.environ.get("PUBLIC_URL", "").rstrip("/")
+    _raw = os.environ.get("PUBLIC_URL", "")
+    _base = _raw.strip().strip("'\"").rstrip("/")  # dashboards paste stray spaces/quotes
+    if _base and "://" not in _base:
+        _base = "https://" + _base
     if not _base.startswith("https://") and not _base.startswith("http://localhost"):
-        raise SystemExit("Defina PUBLIC_URL com a URL pública https:// do servidor (ex.: https://x.up.railway.app).")
+        raise SystemExit(f"Defina PUBLIC_URL com a URL pública https:// do servidor (ex.: https://x.up.railway.app). "
+                         f"Recebido: {_raw!r}")
     _provider = oauth.Provider(_base, _base + "/mcp", oauth.owner_password())
     _auth = {"auth_server_provider": _provider, "auth": AuthSettings(
         issuer_url=_base, resource_server_url=_base + "/mcp", validate_token_resource=True,
