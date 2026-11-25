@@ -52,6 +52,42 @@ schtasks /Create /TN "Pricempire snapshot" /SC DAILY /ST 08:00 /RI 360 /DU 13:00
 ```
 Esse comando roda às 08:00, 14:00 e 20:00. Ele usa a mesma trava de cota do servidor: se o snapshot ainda estiver recente, não gasta nada.
 
+## Hospedar no Railway (HTTP + OAuth, para claude.ai, celular e Cora)
+Com `MCP_TRANSPORT=http` o servidor fala streamable HTTP em `/mcp` e é o próprio servidor OAuth 2.1
+(registro dinâmico de clientes, PKCE, refresh token rotativo). Cada cliente que conecta cai na página
+`/oauth/approve`, que pede a **senha do dono**; ali você escolhe só leitura ou leitura + escrita.
+
+| Escopo | Libera |
+|---|---|
+| `pricempire:read` | price, find_dips, assess_buy, portfolio, alerts (listar), data_status (status/backtest), prévia do inventário |
+| `pricempire:write` | record_trade, alerts add/remove, import_steam_inventory com apply, data_status refresh (gasta cota) |
+
+1. Novo projeto no Railway a partir deste repositório (usa o `Dockerfile`).
+2. Adicione um **Volume** montado em `/data` (é onde fica o SQLite).
+3. Gere um domínio público em Settings → Networking.
+4. Variáveis:
+   - `PUBLIC_URL` = `https://<seu-app>.up.railway.app` (sem barra no fim)
+   - `MCP_OWNER_PASSWORD` = senha longa (mínimo 12 caracteres)
+   - `PRICEMPIRE_API_KEY`
+   - opcionais: `COWORK_TRIGGER_URL`, `COWORK_TRIGGER_TOKEN` (aviso na nuvem) e
+     `PRICEMPIRE_CONFIG_TOML` (o conteúdo do seu `config.toml`, ex.: razões e `snapshots_per_day`)
+5. Conecte o cliente com a URL `https://<seu-app>.up.railway.app/mcp` (claude.ai: conector personalizado;
+   Cora: cadastrar conector só com a URL e clicar em Conectar).
+
+Na página de aprovação, confira o **endereço em destaque** (para onde a autorização vai): o nome do app
+é escolhido por quem se registrou e pode ser falso. A escrita vem desmarcada; marque só para quem precisa.
+
+**Dados:** o Volume começa vazio (histórico, portfólio, alertas e contador de cota do mês zerados; o
+contador da Pricempire continua contando as chamadas já feitas pelo PC). Recrie os alertas pelo chat.
+
+Depois que o Railway estiver no ar, **desligue tudo que baixa snapshot ou manda aviso no PC** — senão a
+cota é gasta em dobro e os avisos chegam duplicados:
+- tire o `pricempire` do `claude_desktop_config.json` (use o conector remoto);
+- no Claude Code: `claude mcp remove pricempire` e
+  `claude mcp add --transport http pricempire https://<seu-app>.up.railway.app/mcp`;
+- apague a tarefa agendada do Windows, se criou: `schtasks /Delete /TN "Pricempire snapshot" /F`;
+- e remova `COWORK_TRIGGER_URL`/`COWORK_TRIGGER_TOKEN` do `.env` local.
+
 ## Tools
 | Tool | O que faz | Chamadas |
 |---|---|---|

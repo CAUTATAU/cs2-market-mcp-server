@@ -1,6 +1,7 @@
-"""MCP server (stdio). Read tools answer from the local SQLite cache and never call Pricempire.
+"""MCP server: stdio (local) or streamable HTTP with OAuth (MCP_TRANSPORT=http, e.g. on Railway). Read tools answer from the local SQLite cache and never call Pricempire.
 Only data_status(action='refresh') and the background auto-refresh spend API quota."""
 import logging
+import os
 import sys
 import threading
 import time
@@ -8,13 +9,28 @@ from contextlib import closing
 from datetime import datetime, timezone
 from typing import Literal
 
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 
 from . import alerts as alerts_mod
-from . import analysis, api, config, fx, portfolio as pf, snapshot, steam
+from . import analysis, api, config, fx, oauth, portfolio as pf, snapshot, steam
 from .db import connect, kv_get, kv_set, parse_ts, utcnow
 
 log = logging.getLogger("pricempire_mcp")
+
+HTTP = os.environ.get("MCP_TRANSPORT") == "http"
+_auth = {}
+if HTTP:
+    _base = os.environ.get("PUBLIC_URL", "").rstrip("/")
+    if not _base.startswith("https://") and not _base.startswith("http://localhost"):
+        raise SystemExit("Defina PUBLIC_URL com a URL pública https:// do servidor (ex.: https://x.up.railway.app).")
+    _provider = oauth.Provider(_base, _base + "/mcp", oauth.owner_password())
+    _auth = {"auth_server_provider": _provider, "auth": AuthSettings(
+        issuer_url=_base, resource_server_url=_base + "/mcp", validate_token_resource=True,
+        client_registration_options=ClientRegistrationOptions(
+            enabled=True, valid_scopes=oauth.SCOPES, default_scopes=oauth.SCOPES),
+        revocation_options=RevocationOptions(enabled=True), required_scopes=[oauth.READ])}
 
 mcp = MCPServer(
     "pricempire",
@@ -24,7 +40,20 @@ mcp = MCPServer(
         "gasta cota (1.000/mês). Preços em CSFloat/csmoney/Youpin são ESTIMADOS a partir do Buff; peça ao usuário "
         "o preço que ele vê no mercado (observed_price_brl) antes de afirmar que algo é bom negócio. Nada aqui é "
         "recomendação financeira."),
+    **_auth,
 )
+if HTTP:
+    oauth.setup(mcp, _provider)
+
+
+def write_denied() -> str | None:
+    """Over HTTP every write needs the pricempire:write scope; stdio is the local owner."""
+    if not HTTP:
+        return None
+    token = get_access_token()
+    if token and oauth.WRITE in token.scopes:
+        return None
+    return "Sem permissão: esta ação exige o escopo pricempire:write (reconecte e marque 'permitir alterar')."
 
 Market = Literal["buff", "buffmarket", "csfloat", "csmoney", "youpin", "steam"]
 Funding = Literal["card_iof", "pix", "balance"]
@@ -248,6 +277,8 @@ def record_trade(side: Literal["buy", "sell"], query: str, unit_price: float, ma
     """Registra uma compra ou venda no portfólio local (FIFO). unit_price é o preço unitário pago/recebido
     (antes das taxas). date = AAAA-MM-DD (padrão hoje). fee_pct/funding_pct (IOF, spread) usam os padrões
     do config se omitidos. Cada trade também calibra a razão do mercado em relação ao Buff. 0 chamadas."""
+    if msg := write_denied():
+        return msg
     cfg = config.load()
     with closing(connect()) as conn:
         if msg := no_data(conn) or bad_market(cfg, market):
@@ -327,6 +358,8 @@ def import_steam_inventory(steam_id: str | None = None, apply: bool = False) -> 
     """Lê o inventário CS2 PÚBLICO da Steam (SteamID64, nome do perfil ou URL) com datas de trade
     protection. apply=false mostra uma prévia; apply=true grava. Não gasta cota da Pricempire.
     Itens importados ficam sem custo até você registrar a compra com record_trade."""
+    if apply and (msg := write_denied()):
+        return msg
     with closing(connect()) as conn:
         steam_id = steam_id or kv_get(conn, "steam_id")
         if not steam_id:
@@ -337,14 +370,14 @@ def import_steam_inventory(steam_id: str | None = None, apply: bool = False) -> 
             sid, assets, complete = steam.fetch(steam_id)
         except Exception as e:  # untrusted remote: any parse/network error is reported, never crashes the server
             return wrap(conn, f"Falha ao ler inventário: {e}")
-        kv_set(conn, "steam_id", sid)
         rate, _ = fx.usd_brl(conn)
         names = {}
         for a in assets:
             names[a["name"]] = names.get(a["name"], 0) + 1
         prot = [a for a in assets if a["protected_until"]]
         lines = [f"Inventário {sid}: {len(assets)} itens ({len(names)} distintos), {len(prot)} em trade protection."]
-        if apply:
+        if apply:  # only a write call may change which inventory later imports use
+            kv_set(conn, "steam_id", sid)
             r = steam.apply(conn, assets, complete)
             lines.append(f"Gravado: {r['matched']} itens · removidos (não estão mais no inventário): {r['removed']} · "
                          f"sem preço no cache: {len(r['unmatched'])}.")
@@ -366,6 +399,8 @@ def alerts(action: Literal["list", "add", "remove"] = "list", query: str | None 
            alert_id: int | None = None) -> str:
     """Alertas de preço locais (checados a cada snapshot e mostrados na próxima resposta).
     add: query + op (below/above) + price_brl. remove: alert_id. 0 chamadas."""
+    if action != "list" and (msg := write_denied()):
+        return msg
     with closing(connect()) as conn:
         rate, _ = fx.usd_brl(conn)
         if action == "add":
@@ -411,6 +446,8 @@ def data_status(action: Literal["status", "refresh", "backtest"] = "status",
     """Saúde do cache e da cota da API. status: chamadas usadas no mês, idade dos dados, bloqueios.
     refresh: ÚNICA forma manual de gastar cota (prices = snapshot do mercado inteiro, roda em segundo
     plano; declining = top 100 em queda da Pricempire). backtest: retorno real 7/14 dias por veredito."""
+    if action == "refresh" and (msg := write_denied()):
+        return msg
     with closing(connect()) as conn:
         if action == "backtest":
             bt = analysis.backtest(conn)
@@ -476,7 +513,10 @@ def _auto_loop():
 def main():
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(name)s %(message)s")
     threading.Thread(target=_auto_loop, daemon=True).start()
-    mcp.run("stdio")
+    if HTTP:
+        mcp.run("streamable-http", host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))
+    else:
+        mcp.run("stdio")
 
 
 if __name__ == "__main__":

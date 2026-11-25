@@ -51,12 +51,14 @@ def load() -> dict:
     cfg["markets"] = {m: dict(v) for m, v in DEFAULTS["markets"].items()}
     path = DATA_DIR / "config.toml"
     user = {}
-    if path.exists():
-        try:
+    try:  # a typo in config must not break every tool
+        if path.exists():
             with open(path, "rb") as f:
                 user = tomllib.load(f)
-        except (tomllib.TOMLDecodeError, OSError) as e:  # a typo in config must not break every tool
-            cfg["_config_error"] = str(e)
+        elif text := os.environ.get("PRICEMPIRE_CONFIG_TOML"):  # hosted: same TOML in an env var
+            user = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, OSError) as e:
+        cfg["_config_error"] = str(e)
     if user:
         for k, v in user.items():
             if k == "markets":
