@@ -36,16 +36,13 @@ if HTTP:
             enabled=True, valid_scopes=oauth.SCOPES, default_scopes=oauth.SCOPES),
         revocation_options=RevocationOptions(enabled=True), required_scopes=[oauth.READ])}
 
-mcp = MCPServer(
-    "pricempire",
-    instructions=(
+INSTRUCTIONS = (
         "Ferramentas de mercado de skins CS2 com dados da Pricempire (tier Trader: só Buff163 e Skins.com). "
         "Preços em BRL. Todas as consultas usam um cache local (0 chamadas de API); só data_status(action='refresh') "
         "gasta cota (1.000/mês). Preços em CSFloat/csmoney/Youpin são ESTIMADOS a partir do Buff; peça ao usuário "
         "o preço que ele vê no mercado (observed_price_brl) antes de afirmar que algo é bom negócio. Nada aqui é "
-        "recomendação financeira."),
-    **_auth,
-)
+        "recomendação financeira.")
+mcp = MCPServer("pricempire", instructions=INSTRUCTIONS, **_auth)
 if HTTP:
     oauth.setup(mcp, _provider)
 

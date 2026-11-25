@@ -80,6 +80,17 @@ Na página de aprovação, confira o **endereço em destaque** (para onde a auto
 **Dados:** o Volume começa vazio (histórico, portfólio, alertas e contador de cota do mês zerados; o
 contador da Pricempire continua contando as chamadas já feitas pelo PC). Recrie os alertas pelo chat.
 
+### Claude Desktop sem conector personalizado (ponte local)
+Se a organização não deixa adicionar conector personalizado, a ponte `pricempire_mcp.bridge` faz o Desktop
+usar o servidor hospedado como se fosse um MCP local:
+```powershell
+& ".\.venv\Scripts\python.exe" -m pricempire_mcp.bridge login
+```
+(abre o navegador na página de aprovação; o endereço em destaque deve ser `127.0.0.1:33418`). No
+`claude_desktop_config.json`, o `pricempire` passa a rodar `python -m pricempire_mcp.bridge`. Os tokens
+ficam em `%APPDATA%\pricempire-mcp\bridge_auth.json` e renovam sozinhos; se a ponte disser "sem login
+válido", rode o `login` de novo. Outra URL: variável `PRICEMPIRE_REMOTE_URL`.
+
 Depois que o Railway estiver no ar, **desligue tudo que baixa snapshot ou manda aviso no PC** — senão a
 cota é gasta em dobro e os avisos chegam duplicados:
 - tire o `pricempire` do `claude_desktop_config.json` (use o conector remoto);
