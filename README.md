@@ -1,0 +1,97 @@
+# Pricempire MCP — oportunidades de skins CS2 no tier grátis
+
+MCP local (Python) que deixa o Claude responder "quanto vale X?", "o que caiu de preço?", "vale comprar X por R$ Y?" e acompanhar seu portfólio, usando o tier **Trader (grátis)** da Pricempire: 1.000 chamadas/mês.
+
+## Como cabe em 1.000 chamadas
+- Uma chamada a `/v4/trader/items/prices` traz **o mercado inteiro** (~49,6 mil itens, ~30 MB). O servidor faz isso ~3x/dia e salva em SQLite.
+- **Todas as perguntas no chat são respondidas pelo cache e gastam 0 chamadas.** Uso típico: ~8 a 10 chamadas/dia, ~230/mês.
+- Cada chamada é registrada antes de sair. O servidor avisa em 500, para as automáticas em 700, exige `force` em 900 e recusa tudo em 950.
+
+**Limites do tier Trader (verificados):**
+- Preços vêm **só do Buff163 e do Skins.com**. A API recusa outras fontes com HTTP 400, e não tem bid nem volume.
+- Preços em CSFloat, csmoney e Youpin são **estimados** a partir do Buff. Quando você registra trades, a estimativa passa a usar a razão real das suas operações.
+- Para uma decisão de compra, informe ao `assess_buy` o preço que você está vendo no mercado.
+
+## Instalação
+```powershell
+cd "C:\Users\User\OneDrive\Documents\Projects\Pricempire MCP"
+python -m venv .venv
+.\.venv\Scripts\pip install -e ".[dev]"
+```
+Coloque a chave em `.env` (`PRICEMPIRE_API_KEY=...`). O arquivo está no `.gitignore`.
+
+Aviso no celular (opcional): crie uma tarefa na nuvem com acionamento **API** e as instruções de
+`prompts/aviso-nuvem.md`, e coloque no `.env` a URL de disparo e o token dela:
+`COWORK_TRIGGER_URL=https://api.anthropic.com/v1/claude_code/routines/trig_.../fire` e
+`COWORK_TRIGGER_TOKEN=sk-ant-oat01-...`. Depois de cada snapshot, se houver alerta disparado ou
+COMPRA CANDIDATA nova (liquidez A/B, R$ 50–1.500, cada item no máximo 1x por dia), o MCP dispara a
+tarefa com o texto pronto. Reinicie o Claude Desktop depois de editar o `.env`.
+
+### Claude Code
+```powershell
+claude mcp add pricempire -- "C:\Users\User\OneDrive\Documents\Projects\Pricempire MCP\.venv\Scripts\python.exe" -m pricempire_mcp.server
+```
+
+### Claude Desktop
+Em Settings → Developer → Edit Config, adicione:
+```json
+{
+  "mcpServers": {
+    "pricempire": {
+      "command": "C:\\Users\\User\\OneDrive\\Documents\\Projects\\Pricempire MCP\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "pricempire_mcp.server"]
+    }
+  }
+}
+```
+
+### Opcional: snapshots com o Claude fechado
+Para o histórico continuar crescendo mesmo com o Claude fechado:
+```powershell
+schtasks /Create /TN "Pricempire snapshot" /SC DAILY /ST 08:00 /RI 360 /DU 13:00 /TR "\"C:\Users\User\OneDrive\Documents\Projects\Pricempire MCP\.venv\Scripts\python.exe\" -m pricempire_mcp.snapshot"
+```
+Esse comando roda às 08:00, 14:00 e 20:00. Ele usa a mesma trava de cota do servidor: se o snapshot ainda estiver recente, não gasta nada.
+
+## Tools
+| Tool | O que faz | Chamadas |
+|---|---|---|
+| `price` | Preço atual em BRL, nº de anúncios, medianas 7/30/90d e estimativa nos seus mercados | 0 |
+| `find_dips` | Varre o mercado: o que caiu abaixo da própria mediana, sem armadilhas, ranqueado | 0 |
+| `assess_buy` | Veredito COMPRA CANDIDATA / ESPERAR / EVITAR / DADOS INSUFICIENTES, com a conta completa | 0 |
+| `record_trade` | Registra compra ou venda (FIFO), com taxa, IOF e custo fixo | 0 |
+| `portfolio` | Posições, P&L em BRL separado em variação do item e do câmbio, trade protection | 0 |
+| `import_steam_inventory` | Importa o inventário público da Steam (datas de trade protection) | 0 Pricempire |
+| `alerts` | Alertas de preço locais, checados a cada snapshot | 0 |
+| `data_status` | Cota, idade do cache, `refresh` manual, `backtest` dos vereditos | 0 / 1 |
+
+Exemplos no chat:
+- "quanto vale a AK Redline FT?"
+- "o que caiu nos últimos 30 dias entre R$ 50 e R$ 500?"
+- "vale comprar MAG-7 Sand Dune MW por R$ 27,50 no CSFloat?"
+- "registra compra de 1 AK Redline FT por R$ 125 no csfloat"
+- "meu portfólio"
+
+## Como o veredito funciona
+1. **Filtros de armadilha** (descartam antes do ranking): preço < US$3, menos de 10 anúncios, preço com mais de 12h, média de 7d muito diferente da mediana de 7d (manipulação) e pump.
+2. **Sinais de faca caindo:**
+   - queda em escada (7d < 30d < 90d);
+   - Skins.com caindo junto com o Buff;
+   - oferta crescendo;
+   - 3 fechamentos diários seguidos em queda;
+   - presença no top de queda da Pricempire.
+3. **Sinais de barganha:**
+   - queda recente sobre uma base estável;
+   - queda só no Buff;
+   - oferta estável;
+   - liquidez alta.
+4. **Edge líquido:** compra no mercado escolhido somando taxa e IOF; saída na mediana menor de 30d/90d, descontando taxa e saque. O resultado é penalizado pela tendência dos ~7 dias de trade protection.
+
+Os limiares são **heurísticas não testadas**. Todo veredito é registrado, e depois de ~60 dias o `data_status(action="backtest")` mostra o retorno real de 7 e 14 dias por tipo de veredito.
+
+Dados: Pricempire.com. Uso pessoal e informativo, não é recomendação financeira.
+
+## Testes
+```powershell
+.\.venv\Scripts\python -m pytest -q
+```
+Os testes não fazem nenhuma chamada à API.

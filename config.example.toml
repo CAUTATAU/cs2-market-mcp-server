@@ -1,0 +1,33 @@
+# Copie para %APPDATA%\pricempire-mcp\config.toml e ajuste com o que VOCÊ paga de verdade.
+# Qualquer chave omitida usa o padrão de pricempire_mcp/config.py. Relido a cada chamada (sem reiniciar).
+
+user_markets = ["csfloat", "csmoney", "youpin", "buffmarket"]   # onde você vende (Steam fica fora: saldo não é dinheiro)
+default_buy_market = "csfloat"
+default_funding = "pix"          # card_iof | pix | balance
+min_price_usd = 3.0              # abaixo disso custos fixos comem o lucro
+snapshots_per_day = 3            # 3/dia ≈ 93 chamadas/mês
+
+[funding_pct]                    # custo de colocar dinheiro no mercado
+card_iof = 3.5
+pix = 1.5
+balance = 0.0
+
+# ratio_buy / ratio_sell = preço típico nesse mercado ÷ ask do Buff163.
+# Depois de 3 trades registradas por mercado e lado, o MCP usa a razão real das suas trades.
+[markets.csfloat]
+sell_fee = 2.0
+withdraw = 2.5
+ratio_buy = 1.05
+ratio_sell = 1.00
+
+[markets.csmoney]
+sell_fee = 5.0
+withdraw = 3.0
+ratio_buy = 1.20
+ratio_sell = 1.05
+
+[markets.youpin]
+sell_fee = 1.0
+withdraw = 1.0
+ratio_buy = 1.00
+ratio_sell = 0.97
