@@ -161,7 +161,9 @@ def price(query: str) -> str:
         if not q.get("A"):
             return wrap(conn, f"**{item['name']}**: sem anúncio no Buff163 no último snapshot.")
         ratios = analysis.market_ratios(conn)
-        live = csfloat.lowest(conn, q, predicted=analysis.ratio(cfg, ratios, q, "csfloat", "buy"))             if "csfloat" in cfg["user_markets"] else None
+        live = None
+        if "csfloat" in cfg["user_markets"]:
+            live = csfloat.lowest(conn, q, predicted=analysis.ratio(cfg, ratios, q, "csfloat", "buy"))
         lines = [f"**{q['name']}** ({q['cls']})",
                  f"Buff163: **{brl(q['A'] * rate)}** (US$ {q['A']:.2f}) · {q['N']} anúncios · liquidez {analysis.grade(q['N'])}"]
         if q.get("S"):
@@ -276,7 +278,7 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
                 conn.commit()
                 lines.append(f"ℹ️ Preço guardado como referência de {market} por {analysis.ITEM_DAYS} dias "
                              "(redigite hoje para corrigir)"
-                             + (" (uma consulta ao vivo mais tarde substitui)." if market == "csfloat" else "."))
+                             + (" (uma consulta ao vivo mais tarde substitui)." if market == "csfloat" and csfloat.enabled() else "."))
         if my_buy_price_brl and q.get("A"):
             mk = cfg["markets"][exit_market]
             net_now = q["A"] * analysis.ratio(cfg, ratios, q, exit_market, "sell")[0] * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100) * rate

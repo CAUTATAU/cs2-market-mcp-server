@@ -143,3 +143,18 @@ def test_daily_cap_counts_attempts_and_resets(conn, http):
 def test_live_price_records_prediction_check(conn, http):
     csfloat.lowest(conn, quote(), predicted=(0.97, "padrão do config"))
     assert n_chk(conn) == 1
+
+
+def test_lowest_never_raises_even_if_error_bookkeeping_fails(conn, http, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("db locked")
+    monkeypatch.setattr(csfloat.analysis, "observe", boom)
+    monkeypatch.setattr(csfloat, "kv_set", boom)
+    assert csfloat.lowest(conn, quote()) is None
+
+
+def test_unexpected_shape_message_is_bounded(conn, http):
+    _, state = http
+    state["resp"] = lambda: httpx.Response(200, json={f"campo{i}": 1 for i in range(100)} | {"data": "x"})
+    assert csfloat.lowest(conn, quote()) is None
+    assert len(kv_get(conn, "csfloat_last").split(" ", 1)[1]) <= 80

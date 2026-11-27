@@ -17,6 +17,10 @@ _transport = None  # tests inject httpx.MockTransport
 MARKET = "csfloat"
 
 
+def enabled() -> bool:
+    return bool(_key())
+
+
 def _key() -> str:
     return os.environ.get("CSFLOAT_API_KEY", "").strip()
 
@@ -59,8 +63,11 @@ def lowest(conn, q, predicted=None) -> tuple[float, str] | None:
     except Exception as e:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
-        _pause(conn, 10)
-        _last(conn, type(e).__name__)
+        try:
+            _pause(conn, 10)
+            _last(conn, type(e).__name__)
+        except Exception:  # DB still locked etc.: lowest() must never raise
+            pass
         return None
 
 
@@ -93,7 +100,7 @@ def _lowest(conn, q, predicted):
     if not isinstance(item, dict) or cents is None or cents <= 0:
         shape = ", ".join(sorted(map(str, b))) if isinstance(b, dict) else type(b).__name__
         _pause(conn, 10)
-        _last(conn, f"resposta inesperada: {shape}")
+        _last(conn, f"resposta inesperada: {shape}"[:80])
         return None
     if item.get("market_hash_name") != q["name"]:
         _last(conn, f"outro item: {str(item.get('market_hash_name'))[:80]}")

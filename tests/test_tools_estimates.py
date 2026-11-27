@@ -84,7 +84,6 @@ def test_confirmation_buff_and_backdated_wording(tool, monkeypatch):
     monkeypatch.setattr(server, "write_denied", lambda: None)
     out = server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
     assert "Preço guardado como referência de csfloat por 14 dias" in out
-    assert "(uma consulta ao vivo mais tarde substitui)" in out
     assert "substitui" not in server.assess_buy(NAME, market="csmoney", observed_price_brl=120)
     assert "vira a referência" not in server.record_trade("buy", FULL, 100, "buff")
     old = server.record_trade("buy", FULL, 110, "csfloat", date=db.utcnow().date().isoformat())
@@ -159,3 +158,10 @@ def test_data_status_shows_csfloat_state(tool):
 def test_instructions_cover_screenshots():
     t = server.INSTRUCTIONS.lower()
     assert ("print" in t or "screenshot" in t) and "observed_price_brl" in t and "market=" in t
+
+
+def test_replace_suffix_only_with_key(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    assert "substitui" not in server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
+    monkeypatch.setenv("CSFLOAT_API_KEY", "k-teste")
+    assert "(uma consulta ao vivo mais tarde substitui)" in server.assess_buy(NAME, market="csfloat", observed_price_brl=121)
