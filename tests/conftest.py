@@ -4,6 +4,7 @@ import tempfile
 # Must run before pricempire_mcp is imported: isolate data dir and never use the real key.
 os.environ["PRICEMPIRE_MCP_HOME"] = tempfile.mkdtemp(prefix="pmcp-test-")
 os.environ["PRICEMPIRE_API_KEY"] = "test-key"
+os.environ["CSFLOAT_API_KEY"] = ""
 
 import pytest  # noqa: E402
 
