@@ -1,17 +1,21 @@
+from pathlib import Path
+
 import pytest
 
-from pricempire_mcp import db, server, snapshot
-from tests.conftest import price_entry
+from conftest import price_entry
+from pricempire_mcp import analysis, config, db, server, snapshot
 
 NAME = "Scarlet Shamagh FT"
+DOPPLER = "★ Karambit | Doppler (Factory New)"
 FULL = "Sport Gloves | Scarlet Shamagh (Field-Tested)"
 
 
 @pytest.fixture
-def tool(conn, tmp_path, monkeypatch):
+def tool(conn, monkeypatch):
     """Server tools reading the test DB; item at US$ 20 (R$ 100 at the test rate of 5)."""
-    snapshot.ingest(conn, [price_entry(FULL, 2000)])
-    monkeypatch.setattr(server, "connect", lambda: db.connect(tmp_path / "t.sqlite"))
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    snapshot.ingest(conn, [price_entry(FULL, 2000), price_entry(DOPPLER, 30000)])
+    monkeypatch.setattr(server, "connect", lambda: db.connect(Path(path)))
     return conn
 
 
@@ -73,3 +77,23 @@ def test_fix_round_wording_and_footer(tool, monkeypatch):
     assert "Preço vs Buff ask: 1,100 — vira a referência" in ok
     assert "csfloat 1,06× (aprendido de 1 item(ns)" in server.data_status() and "1 item(ns) com preço próprio" in server.data_status()
     assert "Preço vs Buff ask: 2,000 — fora de 0,6–1,6× o Buff, não usado." in server.record_trade("buy", FULL, 200, "csfloat")
+
+
+def test_confirmation_buff_and_backdated_wording(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    out = server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
+    assert "Preço guardado como referência de csfloat por 14 dias" in out
+    assert "vira a referência" not in server.record_trade("buy", FULL, 100, "buff")
+    old = server.record_trade("buy", FULL, 110, "csfloat", date=db.utcnow().date().isoformat())
+    assert "por até 14 dias a partir da data da compra" in old
+
+
+def test_data_status_shows_pattern_pool_and_ratio_uses_it(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    server.assess_buy(DOPPLER, market="csfloat", observed_price_brl=1500 * 0.9)  # 0.9x of R$ 1500
+    assert "★ " in line(server.data_status(), "**Estimativa")
+    cfg, ratios = config.load(), analysis.market_ratios(tool)
+    q = {"id": -1, "A": 1.0, "pattern": True}
+    r_pat, label = analysis.ratio(cfg, ratios, q, "csfloat", "buy")
+    r_norm, label_norm = analysis.ratio(cfg, ratios, {**q, "pattern": False}, "csfloat", "buy")
+    assert label.startswith("aprendido") and label_norm == "padrão do config" and r_pat != r_norm

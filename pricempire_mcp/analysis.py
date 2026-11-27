@@ -133,7 +133,7 @@ def observe(conn, q, market, usd, source) -> float | None:
     if market == "buff" or not A or not math.isfinite(usd) or usd <= 0 or not BAND[0] <= usd / A <= BAND[1]:
         return None
     now = utcnow()
-    conn.execute("INSERT OR REPLACE INTO market_obs VALUES(?,?,?,?,?,?,?,?)",
+    conn.execute("INSERT OR REPLACE INTO market_obs(ts, day, market, item_id, usd, buff_usd, buff_m7, src) VALUES(?,?,?,?,?,?,?,?)",
                  (iso(now), now.date().isoformat(), market, q["id"], usd, A, q.get("M7"), source))
     return usd / A
 
