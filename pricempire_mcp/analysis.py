@@ -119,7 +119,7 @@ ITEM_DAYS = 14
 POOL_DAYS = 90
 K_POOL = 3  # pseudo-observations of the config ratio in the pool average
 PENNY_USD = 3.0  # below this fixed costs dominate the ratio: the item keeps its own price, the pool ignores it
-SRC = {"user": "preço informado", "trade": "sua compra"}
+SRC = {"user": "preço informado", "trade": "sua compra", "live": "CSFloat ao vivo"}
 
 
 def fresh_ask(q) -> float | None:
@@ -127,15 +127,35 @@ def fresh_ask(q) -> float | None:
     return q.get("A") if q.get("A") and upd and utcnow() - upd <= MAX_AGE else None
 
 
-def observe(conn, q, market, usd, source) -> float | None:
-    """Records the price seen on `market` for this item; returns the ratio to Buff, None if not usable."""
+def observe(conn, q, market, usd, source, predicted=None) -> float | None:
+    """Records the price seen on `market` for this item; returns the ratio to Buff, None if not usable.
+    `predicted` = (ratio, label) the model gave just before: stored in est_check to measure its error."""
     A = fresh_ask(q)
     if market == "buff" or not A or not math.isfinite(usd) or usd <= 0 or not BAND[0] <= usd / A <= BAND[1]:
         return None
     now = utcnow()
     conn.execute("INSERT OR REPLACE INTO market_obs(ts, day, market, item_id, usd, buff_usd, buff_m7, src) VALUES(?,?,?,?,?,?,?,?)",
                  (iso(now), now.date().isoformat(), market, q["id"], usd, A, q.get("M7"), source))
+    if predicted:
+        label = predicted[1]
+        src = "config" if label == "padrão do config" else "aprendida" if label.startswith("aprendido de") else "item"
+        conn.execute("INSERT INTO est_check(ts, market, item_id, real_usd, pred_usd, pred_src) VALUES(?,?,?,?,?,?)",
+                     (iso(now), market, q["id"], usd, A * predicted[0], src))
     return usd / A
+
+
+def estimate_errors(conn, days: int = 30) -> dict:
+    """market -> {n, mae, config, aprendida, item}; error = |predicted / real - 1|, groups are (mae, n) or None."""
+    out = {}
+    rows = conn.execute("SELECT market, pred_src, ABS(pred_usd / real_usd - 1) FROM est_check WHERE ts >= ?",
+                        (iso(utcnow() - timedelta(days=days)),))
+    for m, src, e in rows:
+        d = out.setdefault(m, {"all": [], "config": [], "aprendida": [], "item": []})
+        d["all"].append(e)
+        d[src].append(e)
+    mean = lambda v: (statistics.fmean(v), len(v)) if v else None
+    return {m: {"n": len(d["all"]), "mae": statistics.fmean(d["all"]),
+                **{k: mean(d[k]) for k in ("config", "aprendida", "item")}} for m, d in out.items()}
 
 
 def market_ratios(conn) -> dict:

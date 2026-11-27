@@ -252,7 +252,8 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
         if observed_usd:  # after the model is built, so the typed price does not feed its own verdict
             if write_denied():
                 lines.append("ℹ️ Preço informado não aprendido: conexão somente leitura.")
-            elif analysis.observe(conn, q, market, observed_usd, "user") is None:
+            elif analysis.observe(conn, q, market, observed_usd, "user",
+                                  predicted=analysis.ratio(cfg, ratios, q, market, "buy")) is None:
                 lines.append("ℹ️ Preço informado não aprendido: fora de 0,6–1,6× o Buff, Buff desatualizado ou mercado Buff.")
             else:
                 conn.commit()
@@ -521,11 +522,17 @@ def data_status(action: Literal["status", "refresh", "backtest"] = "status",
                     rp, cp = analysis.ratio(cfg, ratios, {"pattern": True}, m, "buy")
                     txt += f" · ★ {ratio_fmt(rp)}× ({cp})"
                 est.append(txt)
+        acc = []
+        for m, d in analysis.estimate_errors(conn).items():
+            parts = [f"{name} {ratio_fmt(d[k][0] * 100, 1)}%" for k, name in
+                     (("config", "padrão do config"), ("aprendida", "aprendida"), ("item", "preço do item")) if d[k]]
+            acc.append(f"{m} erro médio {ratio_fmt(d['mae'] * 100, 1)}% em {d['n']} checagens ({' · '.join(parts)})")
         lines = [f"**Cota**: {u['month']} no mês (UTC) · {u['rolling30']} em 30 dias · limite 1000 "
                  f"(aviso {api.WARN_AT}, automáticas param em {api.AUTO_STOP_AT}, recusa total em {api.HARD_STOP_AT}).",
                  "Por endpoint: " + (", ".join(f"{e} [{r}] {n}" for e, r, n in by_ep) or "nenhuma"),
                  f"**Snapshots**: {snaps[0]} · último há {_age(snaps[1])} · {snaps[2] or 0} itens · {days} dias de histórico local.",
                  "**Estimativa (× ask Buff)**: " + "; ".join(est),
+                 "**Acerto das estimativas (30 d)**: " + ("; ".join(acc) or "ainda sem checagens"),
                  "Listas: " + (", ".join(f"{k} {p} há {_age(t)}" for k, p, t in lists) or "nenhuma")]
         if blocked and utcnow() < parse_ts(blocked):
             lines.append(f"⛔ API bloqueada até {blocked} ({kv_get(conn, 'lock_kind')}).")

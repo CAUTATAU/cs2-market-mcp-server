@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS trades(
 CREATE TABLE IF NOT EXISTS market_obs(
   ts TEXT, day TEXT, market TEXT, item_id INTEGER, usd REAL, buff_usd REAL, buff_m7 REAL, src TEXT,
   PRIMARY KEY(market, item_id, day));
+CREATE TABLE IF NOT EXISTS est_check(  -- what the model predicted just before a real price arrived
+  ts TEXT, market TEXT, item_id INTEGER, real_usd REAL, pred_usd REAL, pred_src TEXT);
 CREATE TABLE IF NOT EXISTS inventory(
   assetid TEXT PRIMARY KEY, item_id INTEGER, name TEXT, tradable INTEGER, marketable INTEGER,
   protected_until TEXT, imported_at TEXT);

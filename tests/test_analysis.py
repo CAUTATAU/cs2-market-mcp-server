@@ -193,3 +193,39 @@ def test_exit_never_uses_item_price():
     ref = analysis.edge(quote, CFG, {}, 5.0, "csfloat", "csfloat", "pix")
     assert e["p_buy"] == pytest.approx(20.0 * 0.8)
     assert e["exit_target"] == ref["exit_target"] and e["exit_src"] == "padrão do config"
+
+
+def checks(conn):
+    return conn.execute("SELECT pred_usd, real_usd, pred_src FROM est_check").fetchall()
+
+
+def test_observe_records_prediction_check(conn):
+    iid = mkitem(conn, "AK-47 | Redline (Field-Tested)")
+    analysis.observe(conn, lq(iid), "csfloat", 0.9 * 20.0, "user", predicted=(0.97, "padrão do config"))
+    (pred, real, src), = checks(conn)
+    assert pred == pytest.approx(0.97 * 20.0) and real == pytest.approx(18.0) and src == "config"
+
+
+def test_observe_without_prediction_or_rejected_writes_no_check(conn):
+    iid = mkitem(conn, "AK-47 | Redline (Field-Tested)")
+    analysis.observe(conn, lq(iid), "csfloat", 18.0, "user")
+    analysis.observe(conn, lq(iid), "csfloat", 100.0, "user", predicted=(0.97, "padrão do config"))
+    assert checks(conn) == []
+
+
+def test_prediction_source_from_label(conn):
+    iid = mkitem(conn, "AK-47 | Redline (Field-Tested)")
+    for label in ("padrão do config", "aprendido de 3 item(ns)", "CSFloat ao vivo há 2 h", "preço informado há 1 d"):
+        analysis.observe(conn, lq(iid), "csfloat", 18.0, "user", predicted=(0.9, label))
+    assert [c[2] for c in checks(conn)] == ["config", "aprendida", "item", "item"]
+
+
+def test_estimate_errors_by_source(conn):
+    rows = [(1.10, "config", 0), (1.06, "config", 0), (1.02, "aprendida", 0), (1.0, "item", 0), (2.0, "config", 31)]
+    for e, (pred, src, age) in enumerate(rows):
+        conn.execute("INSERT INTO est_check VALUES(?,?,?,?,?,?)",
+                     (iso(utcnow() - timedelta(days=age)), "csfloat", e, 1.0, pred, src))
+    res = analysis.estimate_errors(conn)["csfloat"]
+    assert res["n"] == 4 and res["mae"] == pytest.approx(0.045)
+    assert res["config"] == (pytest.approx(0.08), 2) and res["aprendida"] == (pytest.approx(0.02), 1)
+    assert res["item"] == (pytest.approx(0.0), 1)

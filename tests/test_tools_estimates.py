@@ -97,3 +97,11 @@ def test_data_status_shows_pattern_pool_and_ratio_uses_it(tool, monkeypatch):
     r_pat, label = analysis.ratio(cfg, ratios, q, "csfloat", "buy")
     r_norm, label_norm = analysis.ratio(cfg, ratios, {**q, "pattern": False}, "csfloat", "buy")
     assert label.startswith("aprendido") and label_norm == "padrão do config" and r_pat != r_norm
+
+
+def test_data_status_shows_accuracy_line(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    assert "ainda sem checagens" in line(server.data_status(), "**Acerto das estimativas (30 d)")
+    server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
+    out = line(server.data_status(), "**Acerto das estimativas (30 d)")
+    assert "csfloat erro médio" in out and "1 checagens" in out and "padrão do config" in out
