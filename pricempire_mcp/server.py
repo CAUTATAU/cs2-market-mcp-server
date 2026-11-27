@@ -158,10 +158,10 @@ def price(query: str) -> str:
             if m not in cfg["markets"]:
                 continue
             mk = cfg["markets"][m]
-            rb, cb = analysis.ratio(cfg, ratios, m, "buy")
-            rs, cs = analysis.ratio(cfg, ratios, m, "sell")
+            rb, cb = analysis.ratio(cfg, ratios, q, m, "buy")
+            rs, cs = analysis.ratio(cfg, ratios, q, m, "sell")
             net = q["A"] * rs * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100)
-            tag = "calibrado" if cb and cs else "estimativa"
+            tag = f"compra: {cb}; venda: {cs}"
             extra = " — saldo Steam, não é dinheiro" if m == "steam" else ""
             lines.append(f"- {m}: {brl(q['A'] * rb * rate)} / {brl(net * rate)} ({tag}){extra}")
         owned = pf.open_qty(conn, item["id"])
@@ -239,7 +239,7 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
         lines = [f"## {q['name']}", f"**{r['verdict']}** — {r['reason']} _(veredito de entrada)_"]
         if my_buy_price_brl and q.get("A"):
             mk = cfg["markets"][exit_market]
-            net_now = q["A"] * analysis.ratio(cfg, ratios, exit_market, "sell")[0] * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100) * rate
+            net_now = q["A"] * analysis.ratio(cfg, ratios, q, exit_market, "sell")[0] * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100) * rate
             lines.append(f"**Sua posição**: pagou {brl(my_buy_price_brl)}, venda líquida hoje em {exit_market} ≈ {brl(net_now)} "
                          f"({pct((net_now / my_buy_price_brl - 1) * 100)}).")
         if "edge" in r:
@@ -304,13 +304,10 @@ def record_trade(side: Literal["buy", "sell"], query: str, unit_price: float, ma
                                 funding_pct=funding_pct, fixed_brl=fixed_cost_brl, note=note)
         except ValueError as e:
             return wrap(conn, f"Não registrado: {e}")
-        ratios = analysis.market_ratios(conn)
-        r = ratios.get((market, side))
         lines = [f"Registrado #{t['id']}: {side} {qty}× **{item['name']}** a {unit_price:.2f} {currency} em {market} "
                  f"(câmbio {t['fx']:.4f}).", f"Posição aberta agora: {pf.open_qty(conn, item['id'])}."]
         if t["ratio_sample"]:
-            lines.append(f"Preço vs Buff ask: {t['ratio_sample']:.3f}. Razão {market}/{side}: "
-                         + (f"{r[0]:.3f} calibrada com {r[1]} trades." if r else "ainda não calibrada (precisa de 3 trades)."))
+            lines.append(f"Preço vs Buff ask: {t['ratio_sample']:.3f}.")
         return wrap(conn, "\n".join(lines))
 
 

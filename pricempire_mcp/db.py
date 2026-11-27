@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS trades(
   id INTEGER PRIMARY KEY, ts TEXT, side TEXT CHECK(side IN ('buy','sell')), item_id INTEGER, qty INTEGER,
   unit_price REAL, currency TEXT, fx_brl REAL, unit_usd REAL, market TEXT, fee_pct REAL, funding_pct REAL,
   fixed_brl REAL, buff_ask_usd REAL, note TEXT);
+CREATE TABLE IF NOT EXISTS market_obs(
+  ts TEXT, day TEXT, market TEXT, item_id INTEGER, usd REAL, buff_usd REAL, buff_m7 REAL, src TEXT,
+  PRIMARY KEY(market, item_id, day));
 CREATE TABLE IF NOT EXISTS inventory(
   assetid TEXT PRIMARY KEY, item_id INTEGER, name TEXT, tradable INTEGER, marketable INTEGER,
   protected_until TEXT, imported_at TEXT);

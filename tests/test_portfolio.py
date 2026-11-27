@@ -85,3 +85,18 @@ def test_default_sell_fee_includes_withdraw(conn):
     fee = conn.execute("SELECT fee_pct FROM trades WHERE side='sell'").fetchone()[0]
     m = cfg["markets"]["csfloat"]
     assert fee == pytest.approx((1 - (1 - m["sell_fee"] / 100) * (1 - m["withdraw"] / 100)) * 100)
+
+
+def test_buy_trades_teach_sell_trades_and_outliers_do_not(conn):
+    from pricempire_mcp import analysis
+    cfg = config.load()
+    snapshot.ingest(conn, [price_entry("AK-47 | Redline (Field-Tested)", 2000)])
+    iid = conn.execute("SELECT id FROM items").fetchone()[0]
+    quote = analysis.load_quotes(conn, [iid])[iid]
+    portfolio.record_trade(conn, cfg, side="buy", item_id=iid, qty=3, unit_price=90.0, market="csfloat")  # 18 USD
+    before = analysis.market_ratios(conn)
+    assert analysis.ratio(cfg, before, quote, "csfloat", "buy")[1].startswith("sua compra")
+    r0 = analysis.ratio(cfg, before, quote, "csfloat", "buy")[0]
+    portfolio.record_trade(conn, cfg, side="sell", item_id=iid, qty=1, unit_price=50.0, market="csfloat")
+    portfolio.record_trade(conn, cfg, side="buy", item_id=iid, qty=1, unit_price=200.0, market="csfloat")  # 2x ask
+    assert analysis.ratio(cfg, analysis.market_ratios(conn), quote, "csfloat", "buy")[0] == r0

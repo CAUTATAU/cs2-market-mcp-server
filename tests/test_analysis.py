@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pytest
 from conftest import price_entry
 
 from pricempire_mcp import analysis, config, snapshot
@@ -52,7 +53,7 @@ def test_buff_only_dip_on_stable_base_is_buy_candidate():
 def test_estimated_market_price_is_labelled():
     r = ev(q(A=18.0, M7=22.5, Av7=22.5, M30=23.0, M90=23.0, S=23.0, Sn=10, Sm30=23.0, closes=[18.0, 18.0]),
            buy_market="csfloat", exit_market="csfloat", funding="pix")
-    assert r["edge"]["estimated"]
+    assert r["edge"]["estimated"] and r["edge"]["buy_src"] == "padrão do config"
     r2 = ev(q(A=18.0, M7=22.5, Av7=22.5, M30=23.0, M90=23.0), buy_market="csfloat", exit_market="csfloat",
             funding="pix", observed_usd=18.5)
     assert not r2["edge"]["estimated"] and r2["edge"]["p_buy"] == 18.5
@@ -93,3 +94,102 @@ def test_classify():
     assert (c["cls"], c["stattrak"], c["wear"]) == ("rifle", 1, "Field-Tested")
     assert snapshot.classify("Souvenir AWP | Dragon Lore (Factory New)")["souvenir"] == 1
     assert snapshot.classify("Kilowatt Case")["cls"] == "case"
+
+
+# ---------- learned market ratios ----------
+
+RB, RS = CFG["markets"]["csfloat"]["ratio_buy"], CFG["markets"]["csfloat"]["ratio_sell"]
+
+
+def mkitem(conn, name, ask_c=2000):
+    snapshot.ingest(conn, [price_entry(name, ask_c)])
+    return conn.execute("SELECT id FROM items WHERE name=?", (name,)).fetchone()[0]
+
+
+def lq(iid=1, **kw):
+    return q(**{"id": iid, "A": 20.0, "M7": 20.0, **kw})
+
+
+def backdate(conn, days, item_id):
+    """Moves the item's most recent observation `days` into the past."""
+    conn.execute("UPDATE market_obs SET ts=?, day=? WHERE rowid=(SELECT MAX(rowid) FROM market_obs WHERE item_id=?)",
+                 (iso(utcnow() - timedelta(days=days)), (utcnow() - timedelta(days=days)).date().isoformat(), item_id))
+
+
+def test_ratio_without_observations_is_config():
+    assert analysis.ratio(CFG, {}, lq(), "csfloat", "buy") == (RB, "padrão do config")
+    assert analysis.ratio(CFG, {}, lq(), "csfloat", "sell")[0] == RS
+    assert analysis.ratio(CFG, {}, lq(), "buff", "buy")[1] == "Buff"
+
+
+def test_item_price_sets_buy_only_and_pool_shrinks_to_config(conn):
+    iid = mkitem(conn, "AK-47 | Redline (Field-Tested)")
+    quote = lq(iid)
+    assert analysis.observe(conn, quote, "csfloat", 0.9 * 20.0, "user") == pytest.approx(0.9)
+    ratios = analysis.market_ratios(conn)
+    rb, lb = analysis.ratio(CFG, ratios, quote, "csfloat", "buy")
+    assert rb == pytest.approx(0.9) and lb.startswith("preço informado")
+    rs, ls = analysis.ratio(CFG, ratios, quote, "csfloat", "sell")
+    assert rs == pytest.approx(((0.9 + 3 * RB) / 4) * (RS / RB)) and ls == "aprendido de 1 item(ns)"
+
+
+def test_item_price_follows_buff_trend_not_spike(conn):
+    iid = mkitem(conn, "AK-47 | Redline (Field-Tested)", 70300)
+    assert analysis.observe(conn, lq(iid, A=703.0, M7=790.0), "csfloat", 645.0, "user")
+    now = lq(iid, A=673.0, M7=785.0)
+    r, _ = analysis.ratio(CFG, analysis.market_ratios(conn), now, "csfloat", "buy")
+    assert r * 673 == pytest.approx(645 * 785 / 790, abs=0.01)
+
+
+def test_windows_14d_item_90d_pool(conn):
+    iid = mkitem(conn, "AK-47 | Redline (Field-Tested)")
+    quote = lq(iid)
+    analysis.observe(conn, quote, "csfloat", 18.0, "user")
+    backdate(conn, 15, iid)
+    r = analysis.ratio(CFG, analysis.market_ratios(conn), quote, "csfloat", "buy")
+    assert r[0] == pytest.approx((0.9 + 3 * RB) / 4) and r[1].startswith("aprendido")
+    backdate(conn, 91, iid)
+    assert analysis.market_ratios(conn) == {}
+    assert analysis.ratio(CFG, {}, quote, "csfloat", "buy") == (RB, "padrão do config")
+
+
+def test_pool_one_vote_per_item_split_by_pattern_skips_penny(conn):
+    a = mkitem(conn, "AK-47 | Redline (Field-Tested)")
+    b = mkitem(conn, "M4A1-S | Cyrex (Field-Tested)")
+    k = mkitem(conn, "★ Karambit | Fade (Factory New)")
+    p = mkitem(conn, "Sticker | Junk", 200)
+    for d, usd in ((3, 10.0), (2, 14.0), (1, 18.0)):  # a: only the last day counts (0.9)
+        analysis.observe(conn, lq(a), "csfloat", usd, "user")
+        backdate(conn, d, a)
+    analysis.observe(conn, lq(b), "csfloat", 22.0, "user")  # 1.1
+    analysis.observe(conn, lq(k), "csfloat", 16.0, "user")  # pattern pool only
+    analysis.observe(conn, q(id=p, A=2.0, M7=2.0), "csfloat", 3.0, "user")
+    ratios = analysis.market_ratios(conn)
+    assert ratios[("pool", "csfloat", False)] == (pytest.approx(1.0), 2)
+    assert ratios[("pool", "csfloat", True)] == (pytest.approx(0.8), 1)
+    assert ("item", "csfloat", p) in ratios
+    r, label = analysis.ratio(CFG, ratios, lq(a + 99), "csfloat", "buy")
+    assert r == pytest.approx((2 * 1.0 + 3 * RB) / 5) and label == "aprendido de 2 item(ns)"
+
+
+def test_observe_rejects_buff_stale_and_implausible_and_replaces_same_day(conn):
+    iid = mkitem(conn, "AK-47 | Redline (Field-Tested)")
+    quote = lq(iid)
+    assert analysis.observe(conn, quote, "buff", 20.0, "user") is None
+    old = lq(iid, upd=iso(utcnow() - timedelta(hours=13)))
+    assert analysis.observe(conn, old, "csfloat", 20.0, "user") is None
+    for bad in (float("nan"), float("inf"), 0, -1, 10.0, 34.0):
+        assert analysis.observe(conn, quote, "csfloat", bad, "user") is None
+    assert conn.execute("SELECT COUNT(*) FROM market_obs").fetchone()[0] == 0
+    analysis.observe(conn, quote, "csfloat", 19.0, "user")
+    analysis.observe(conn, quote, "csfloat", 21.0, "user")
+    assert [r[0] for r in conn.execute("SELECT usd FROM market_obs")] == [21.0]
+
+
+def test_exit_never_uses_item_price():
+    quote = q(A=20.0, M7=20.0, M30=23.0, M90=23.0, N=500)
+    ratios = {("item", "csfloat", 1): {"usd": 16.0, "buff_usd": 20.0, "buff_m7": 20.0, "ts": iso(utcnow()), "src": "user"}}
+    e = analysis.edge(quote, CFG, ratios, 5.0, "csfloat", "csfloat", "pix")
+    ref = analysis.edge(quote, CFG, {}, 5.0, "csfloat", "csfloat", "pix")
+    assert e["p_buy"] == pytest.approx(20.0 * 0.8)
+    assert e["exit_target"] == ref["exit_target"] and e["exit_src"] == "padrão do config"

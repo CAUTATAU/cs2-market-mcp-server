@@ -99,7 +99,7 @@ def best_exit(q, cfg, ratios):
         if m == "steam" or m not in cfg["markets"]:
             continue
         mk = cfg["markets"][m]
-        r, _ = analysis.ratio(cfg, ratios, m, "sell")
+        r, _ = analysis.ratio(cfg, ratios, q, m, "sell")
         net = q["A"] * r * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100)
         if best is None or net > best[0]:
             best = (net, m)

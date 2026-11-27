@@ -109,23 +109,84 @@ def declining_names(conn) -> dict:
     return out
 
 
-# ---------- market ratios (calibrated by the user's own trades) ----------
+# ---------- market ratios (learned from prices the user saw and trades the user made) ----------
+# Price on a non-Buff market = Buff ask * ratio. An item-level price (a fresh observation or a buy trade) sets
+# that item's BUY price; every item also votes (once) in a per-market pool whose median, shrunk towards the
+# config, is the default for items without data and, rescaled, every SELL price (sells are never item-specific).
+
+BAND = (0.6, 1.6)  # plausible price/Buff-ask; outside it is another listing, a typo or a scam
+ITEM_DAYS = 14
+POOL_DAYS = 90
+K_POOL = 3  # pseudo-observations of the config ratio in the pool average
+PENNY_USD = 3.0  # below this fixed costs dominate the ratio: the item keeps its own price, the pool ignores it
+SRC = {"user": "preço informado", "trade": "sua compra"}
+
+
+def fresh_ask(q) -> float | None:
+    upd = parse_ts(q.get("upd"))
+    return q.get("A") if q.get("A") and upd and utcnow() - upd <= MAX_AGE else None
+
+
+def observe(conn, q, market, usd, source) -> float | None:
+    """Records the price seen on `market` for this item; returns the ratio to Buff, None if not usable."""
+    A = fresh_ask(q)
+    if market == "buff" or not A or not math.isfinite(usd) or usd <= 0 or not BAND[0] <= usd / A <= BAND[1]:
+        return None
+    now = utcnow()
+    conn.execute("INSERT OR REPLACE INTO market_obs VALUES(?,?,?,?,?,?,?,?)",
+                 (iso(now), now.date().isoformat(), market, q["id"], usd, A, q.get("M7"), source))
+    return usd / A
+
 
 def market_ratios(conn) -> dict:
-    since = iso(utcnow() - timedelta(days=90))
-    samples = {}
-    for m, side, u, b in conn.execute("SELECT market, side, unit_usd, buff_ask_usd FROM trades WHERE ts >= ? AND buff_ask_usd > 0",
-                                      (since,)):
-        samples.setdefault((m, side), []).append(u / b)
-    return {k: (statistics.median(v), len(v)) for k, v in samples.items() if len(v) >= 3}
+    """("item", market, item_id) -> {usd, buff_usd, buff_m7, ts, src}; ("pool", market, pattern) -> (median, n)."""
+    now = utcnow()
+    since = iso(now - timedelta(days=POOL_DAYS))
+    item_since = iso(now - timedelta(days=ITEM_DAYS))
+    rows = conn.execute(
+        """SELECT o.market, o.item_id, o.ts, o.usd, o.buff_usd, o.buff_m7, o.src, i.pattern_sensitive
+           FROM market_obs o JOIN items i ON i.id = o.item_id WHERE o.ts >= ?
+           UNION ALL
+           SELECT t.market, t.item_id, t.ts, t.unit_usd, t.buff_ask_usd, NULL, 'trade', i.pattern_sensitive
+           FROM trades t JOIN items i ON i.id = t.item_id
+           WHERE t.ts >= ? AND t.side = 'buy' AND t.buff_ask_usd > 0 AND t.market <> 'buff'
+           ORDER BY ts""", (since, since))
+    last = {}
+    for r in rows:
+        if BAND[0] <= r["usd"] / r["buff_usd"] <= BAND[1]:
+            last[(r["market"], r["item_id"])] = r  # ordered by ts: the newest wins
+    out, votes = {}, {}
+    for (m, iid), r in last.items():
+        if r["ts"] >= item_since:
+            out[("item", m, iid)] = {k: r[k] for k in ("usd", "buff_usd", "buff_m7", "ts", "src")}
+        if r["buff_usd"] >= PENNY_USD:
+            votes.setdefault(("pool", m, bool(r["pattern_sensitive"])), []).append(r["usd"] / r["buff_usd"])
+    out.update({k: (statistics.median(v), len(v)) for k, v in votes.items()})
+    return out
 
 
-def ratio(cfg, ratios, market, side):
-    """(ratio, calibrated?) — price on `market` / Buff ask."""
-    if (market, side) in ratios:
-        return ratios[(market, side)][0], True
-    m = cfg["markets"].get(market) or cfg["markets"]["buff"]
-    return m[f"ratio_{side}"], False
+def _ago(ts) -> str:
+    mins = (utcnow() - parse_ts(ts)).total_seconds() / 60
+    return ("agora" if mins < 5 else f"há {mins:.0f} min" if mins < 60 else f"há {mins / 60:.0f} h" if mins < 2880
+            else f"há {mins / 1440:.0f} d")
+
+
+def ratio(cfg, ratios, q, market, side) -> tuple[float, str]:
+    """(price on `market` / Buff ask, label saying where the number comes from)."""
+    if market == "buff":
+        return cfg["markets"]["buff"][f"ratio_{side}"], "Buff"
+    mk = cfg["markets"].get(market) or cfg["markets"]["buff"]
+    rb, rs = mk["ratio_buy"], mk["ratio_sell"]
+    if side == "buy" and (e := ratios.get(("item", market, q.get("id")))) and q.get("A"):
+        drift = q["M7"] / e["buff_m7"] if q.get("M7") and e["buff_m7"] else None  # follow the trend, not a spike
+        r = e["usd"] * drift / q["A"] if drift else e["usd"] / e["buff_usd"]
+        return r, f"{SRC[e['src']]} {_ago(e['ts'])}"
+    pool = ratios.get(("pool", market, bool(q.get("pattern"))))
+    if not pool:
+        return (rb if side == "buy" else rs), "padrão do config"
+    med, n = pool
+    r = (med * n + K_POOL * rb) / (n + K_POOL)
+    return (r if side == "buy" else r * rs / rb), f"aprendido de {n} item(ns)"
 
 
 # ---------- evaluation ----------
@@ -142,14 +203,15 @@ def edge(q, cfg, ratios, fx_rate, buy_market, exit_market, funding, observed_usd
     mk_in = cfg["markets"].get(buy_market) or cfg["markets"]["buff"]
     mk_out = cfg["markets"].get(exit_market) or cfg["markets"]["buff"]
     A = q["A"]
+    buy_src = None
     if observed_usd:
-        p_buy, estimated = observed_usd, False
+        p_buy = observed_usd
     else:
-        rb, cal = ratio(cfg, ratios, buy_market, "buy")
-        p_buy, estimated = A * rb, buy_market != "buff" and not cal
+        rb, buy_src = ratio(cfg, ratios, q, buy_market, "buy")
+        p_buy = A * rb
     fund = cfg["funding_pct"].get(funding, 0.0) / 100
     cost_in = p_buy * (1 + mk_in["buy_fee"] / 100 + fund) + mk_in["fixed_in_brl"] / fx_rate
-    rs, _ = ratio(cfg, ratios, exit_market, "sell")
+    rs, exit_src = ratio(cfg, ratios, q, exit_market, "sell")
     keep = (1 - mk_out["sell_fee"] / 100) * (1 - mk_out["withdraw"] / 100)
     fixed_out = mk_out["fixed_out_brl"] / fx_rate
     target = min(q["M30"], q["M90"]) * rs
@@ -158,7 +220,8 @@ def edge(q, cfg, ratios, fx_rate, buy_market, exit_market, funding, observed_usd
     trend = q["M7"] / q["M30"] - 1 if q.get("M7") else 0.0
     edge_target = exit_target / cost_in - 1
     return {
-        "p_buy": p_buy, "estimated": estimated, "cost_in": cost_in,
+        "p_buy": p_buy, "estimated": buy_market != "buff" and not observed_usd, "buy_src": buy_src,
+        "exit_src": exit_src, "cost_in": cost_in,
         "exit_target": exit_target, "exit_quick": exit_quick,
         "edge_target": edge_target, "edge_quick": exit_quick / cost_in - 1,
         # ~7-day trade protection: assume last week's slope may repeat while the item is locked.
