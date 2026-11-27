@@ -1,9 +1,10 @@
 from pathlib import Path
 
+import httpx
 import pytest
 
 from conftest import price_entry
-from pricempire_mcp import analysis, config, db, server, snapshot
+from pricempire_mcp import analysis, config, csfloat, db, notify, portfolio, server, snapshot
 
 NAME = "Scarlet Shamagh FT"
 DOPPLER = "★ Karambit | Doppler (Factory New)"
@@ -83,6 +84,8 @@ def test_confirmation_buff_and_backdated_wording(tool, monkeypatch):
     monkeypatch.setattr(server, "write_denied", lambda: None)
     out = server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
     assert "Preço guardado como referência de csfloat por 14 dias" in out
+    assert "(uma consulta ao vivo mais tarde substitui)" in out
+    assert "substitui" not in server.assess_buy(NAME, market="csmoney", observed_price_brl=120)
     assert "vira a referência" not in server.record_trade("buy", FULL, 100, "buff")
     old = server.record_trade("buy", FULL, 110, "csfloat", date=db.utcnow().date().isoformat())
     assert "por até 14 dias a partir da data da compra" in old
@@ -105,3 +108,54 @@ def test_data_status_shows_accuracy_line(tool, monkeypatch):
     server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
     out = line(server.data_status(), "**Acerto das estimativas (30 d)")
     assert "csfloat erro médio" in out and "1 checagens" in out and "padrão do config" in out
+
+
+@pytest.fixture
+def live(tool, monkeypatch):
+    monkeypatch.setenv("CSFLOAT_API_KEY", "k-teste")
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    state = {"resp": lambda: httpx.Response(200, json={"data": [
+        {"price": 1500, "item": {"market_hash_name": FULL}}]})}
+    monkeypatch.setattr(csfloat, "_transport", httpx.MockTransport(lambda r: state["resp"]()))
+    return state
+
+
+def test_assess_buy_uses_live_price(live):
+    out = server.assess_buy(NAME, market="csfloat")
+    assert "CSFloat ao vivo" in line(out, "Compra") and "R$ 75,00" in line(out, "Compra")
+    assert "ESTIMADO" not in out and "k-teste" not in out
+    assert "não aprendido" not in out
+
+
+def test_price_shows_live_csfloat_and_falls_back_silently(live, tool):
+    assert "CSFloat ao vivo" in line(server.price(NAME), "- csfloat")
+    tool.execute("DELETE FROM market_obs")
+    tool.commit()
+    live["resp"] = lambda: httpx.Response(500)
+    out = server.price(NAME)
+    assert "padrão do config" in line(out, "- csfloat") and "HTTP" not in out and "erro" not in out
+    assert "pausado" in server.data_status()
+
+
+def test_live_lookup_teaches_even_read_only(live, tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: "sem permissão")
+    server.assess_buy(NAME, market="csfloat")
+    assert [r[0] for r in tool.execute("SELECT src FROM market_obs")] == ["live"]
+
+
+def test_bulk_paths_never_call_csfloat(live, tool, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("csfloat called")
+    monkeypatch.setattr(csfloat, "lowest", boom)
+    analysis.scan(tool, config.load(), 5.0)
+    portfolio.positions(tool, config.load())
+    notify.build(tool)
+
+
+def test_data_status_shows_csfloat_state(tool):
+    assert "CSFloat ao vivo**: desligado (sem CSFLOAT_API_KEY)" in server.data_status()
+
+
+def test_instructions_cover_screenshots():
+    t = server.INSTRUCTIONS.lower()
+    assert ("print" in t or "screenshot" in t) and "observed_price_brl" in t and "market=" in t

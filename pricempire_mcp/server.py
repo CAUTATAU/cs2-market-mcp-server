@@ -14,7 +14,7 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, Re
 from mcp.server.mcpserver import MCPServer
 
 from . import alerts as alerts_mod
-from . import analysis, api, config, fx, oauth, portfolio as pf, snapshot, steam
+from . import analysis, api, config, csfloat, fx, oauth, portfolio as pf, snapshot, steam
 from .db import connect, kv_get, kv_set, parse_ts, utcnow
 
 log = logging.getLogger("pricempire_mcp")
@@ -44,7 +44,13 @@ INSTRUCTIONS = (
         "o preço que ele vê no mercado e chame assess_buy(query, market=<mercado onde o preço foi visto>, "
         "observed_price_brl=<preço>) (sem market vale o padrão, csfloat) antes de afirmar que algo é bom negócio. Esse preço "
         "informado, e as compras registradas, ensinam a estimativa: vira a referência do item por 14 dias e entra "
-        "na média do mercado. Nada aqui é recomendação financeira.")
+        "na média do mercado. A CSFloat é consultada ao vivo, uma skin por vez, em price e em assess_buy(market='csfloat') "
+        "sem preço informado; sem 'CSFloat ao vivo' na resposta, peça ao usuário o menor preço que ele vê. "
+        "Quando o usuário mandar um print/screenshot de anúncios de qualquer mercado (ex.: CS.Money, Youpin), leia o "
+        "menor preço do item exato (mesmo nome, desgaste, StatTrak/Souvenir) e chame assess_buy(query=<nome exato>, "
+        "market=<mercado do print>, observed_price_brl=<preço em R$>) uma vez por mercado; se o item, o desgaste ou o "
+        "mercado não estiverem claros no print, pergunte antes; se o preço estiver em ¥ (Youpin), peça o valor em R$ "
+        "(não há conversão de CNY aqui). Nada aqui é recomendação financeira.")
 mcp = MCPServer("pricempire", instructions=INSTRUCTIONS, **_auth)
 if HTTP:
     oauth.setup(mcp, _provider)
@@ -141,7 +147,8 @@ def price(query: str) -> str:
     """Preço atual de uma skin CS2 (ex.: "redline ft", "karambit doppler fn", "st ak vulcan mw").
     Mostra ask do Buff163 e Skins.com em BRL, nº de anúncios (liquidez), medianas 7/30/90d e preço
     estimado de compra/venda líquida nos mercados do usuário, com a origem de cada razão vs Buff
-    (padrão do config, aprendido, preço informado). Usa o cache: 0 chamadas de API."""
+    (padrão do config, aprendido, preço informado). Usa o cache: 0 chamadas à Pricempire. A CSFloat é
+    consultada ao vivo (uma skin por vez, até 60/dia); sem "CSFloat ao vivo" na linha, peça o menor preço que o usuário vê."""
     cfg = config.load()
     with closing(connect()) as conn:
         if msg := no_data(conn):
@@ -154,6 +161,7 @@ def price(query: str) -> str:
         if not q.get("A"):
             return wrap(conn, f"**{item['name']}**: sem anúncio no Buff163 no último snapshot.")
         ratios = analysis.market_ratios(conn)
+        live = csfloat.lowest(conn, q, predicted=analysis.ratio(cfg, ratios, q, "csfloat", "buy"))             if "csfloat" in cfg["user_markets"] else None
         lines = [f"**{q['name']}** ({q['cls']})",
                  f"Buff163: **{brl(q['A'] * rate)}** (US$ {q['A']:.2f}) · {q['N']} anúncios · liquidez {analysis.grade(q['N'])}"]
         if q.get("S"):
@@ -168,10 +176,13 @@ def price(query: str) -> str:
             mk = cfg["markets"][m]
             rb, cb = analysis.ratio(cfg, ratios, q, m, "buy")
             rs, cs = analysis.ratio(cfg, ratios, q, m, "sell")
+            buy_usd = q["A"] * rb
+            if m == "csfloat" and live:
+                buy_usd, cb = live
             net = q["A"] * rs * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100)
             tag = f"compra: {cb.replace('config', 'config — informe o preço real')}; venda: {cs}"
             extra = " — saldo Steam, não é dinheiro" if m == "steam" else ""
-            lines.append(f"- {m}: {brl(q['A'] * rb * rate)} / {brl(net * rate)} ({tag}){extra}")
+            lines.append(f"- {m}: {brl(buy_usd * rate)} / {brl(net * rate)} ({tag}){extra}")
         owned = pf.open_qty(conn, item["id"])
         if owned:
             lines.append(f"\nVocê tem {owned} unidade(s) registrada(s).")
@@ -228,7 +239,9 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
     """Veredito para UMA skin: COMPRA CANDIDATA / ESPERAR / EVITAR (faca caindo ou armadilha) /
     DADOS INSUFICIENTES, com todos os números (sinais, edge líquido após taxas e IOF, break-even,
     risco nos ~7 dias de trade protection). Passe observed_price_brl = preço que o usuário vê no
-    mercado de compra (com permissão de escrita ele é guardado e ensina a estimativa). Com my_buy_price_brl avalia uma posição que ele já tem (segurar ou vender). 0 chamadas."""
+    mercado de compra (com permissão de escrita ele é guardado e ensina a estimativa). Sem ele, em
+    market='csfloat' a CSFloat é consultada ao vivo (uma skin por vez); sem "CSFloat ao vivo" na resposta, peça o
+    menor preço que o usuário vê. Com my_buy_price_brl avalia uma posição que ele já tem (segurar ou vender). 0 chamadas."""
     cfg = config.load()
     market = market or cfg["default_buy_market"]
     exit_market = exit_market or market
@@ -245,11 +258,15 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
         q = quotes.get(item["id"], {"name": item["name"]})
         ratios = analysis.market_ratios(conn)
         observed_usd = observed_price_brl / rate if observed_price_brl else None
+        live = None
+        if not observed_usd and market == "csfloat":  # live lookup stores itself and learns even when read-only
+            live = csfloat.lowest(conn, q, predicted=analysis.ratio(cfg, ratios, q, market, "buy")) if q.get("id") else None
+            observed_usd = live[0] if live else None
         r = analysis.evaluate(q, cfg, ratios, rate, buy_market=market, exit_market=exit_market,
                               funding=funding, observed_usd=observed_usd,
                               declining=analysis.declining_names(conn), backtest_ready=analysis.backtest_ready(conn))
         lines = [f"## {q['name']}", f"**{r['verdict']}** — {r['reason']} _(veredito de entrada)_"]
-        if observed_usd:  # after the model is built, so the typed price does not feed its own verdict
+        if observed_usd and not live:  # after the model is built, so the typed price does not feed its own verdict
             if write_denied():
                 lines.append("ℹ️ Preço informado não aprendido: conexão somente leitura.")
             elif analysis.observe(conn, q, market, observed_usd, "user",
@@ -258,7 +275,8 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
             else:
                 conn.commit()
                 lines.append(f"ℹ️ Preço guardado como referência de {market} por {analysis.ITEM_DAYS} dias "
-                             "(redigite hoje para corrigir).")
+                             "(redigite hoje para corrigir)"
+                             + (" (uma consulta ao vivo mais tarde substitui)." if market == "csfloat" else "."))
         if my_buy_price_brl and q.get("A"):
             mk = cfg["markets"][exit_market]
             net_now = q["A"] * analysis.ratio(cfg, ratios, q, exit_market, "sell")[0] * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100) * rate
@@ -266,7 +284,7 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
                          f"({pct((net_now / my_buy_price_brl - 1) * 100)}).")
         if "edge" in r:
             e, s = r["edge"], r["signals"]
-            buy_tag = ("(preço informado)" if observed_usd else
+            buy_tag = (f"({live[1]})" if live else "(preço informado)" if observed_usd else
                        "(ESTIMADO: padrão do config)" if e["buy_src"] == "padrão do config" else
                        f"(ESTIMADO: Buff × {ratio_fmt(e['p_buy'] / q['A'])}, {e['buy_src']})" if e["estimated"] else "")
             if q.get("A"):
@@ -532,6 +550,7 @@ def data_status(action: Literal["status", "refresh", "backtest"] = "status",
                  "Por endpoint: " + (", ".join(f"{e} [{r}] {n}" for e, r, n in by_ep) or "nenhuma"),
                  f"**Snapshots**: {snaps[0]} · último há {_age(snaps[1])} · {snaps[2] or 0} itens · {days} dias de histórico local.",
                  "**Estimativa (× ask Buff)**: " + "; ".join(est),
+                 f"**CSFloat ao vivo**: {csfloat.status(conn)}",
                  "**Acerto das estimativas (30 d)**: " + ("; ".join(acc) or "ainda sem checagens"),
                  "Listas: " + (", ".join(f"{k} {p} há {_age(t)}" for k, p, t in lists) or "nenhuma")]
         if blocked and utcnow() < parse_ts(blocked):

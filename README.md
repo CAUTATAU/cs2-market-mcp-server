@@ -12,6 +12,8 @@ MCP local (Python) que deixa o Claude responder "quanto vale X?", "o que caiu de
 - Preços em CSFloat, csmoney e Youpin são **estimados** a partir do Buff. Cada linha mostra a origem da razão (padrão do config, aprendido de n itens, preço informado, sua compra). Os números do config são só o ponto de partida: preços reais passam a valer sozinhos.
 - Para uma decisão de compra, informe ao `assess_buy` o preço que você está vendo no mercado (`observed_price_brl`).
 - **Como ensinar a estimativa:** com permissão de escrita, o preço informado (e cada compra registrada com `record_trade`) vira a referência daquele item no mercado por 14 dias e entra na média do mercado (mediana, 90 dias; só preços entre 0,6× e 1,6× o Buff, com Buff atualizado). Fora disso o preço é ignorado e a resposta avisa "não aprendido". Conexão somente leitura não ensina.
+- **CSFloat ao vivo (opcional):** com `CSFLOAT_API_KEY` configurada, `price` e `assess_buy(market="csfloat")` consultam o menor anúncio da skin na CSFloat, uma skin por vez (máx. 60 por dia, resultado válido por 15 min); a consulta também ensina a estimativa, mesmo em conexão somente leitura. `data_status` mostra o estado e a linha "Acerto das estimativas (30 d)" (erro médio da estimativa contra preços reais). Sem a chave, tudo continua estimado.
+- **CS.Money e Youpin** não têm API: mande um print dos anúncios no chat e o Claude lê o menor preço e ensina a estimativa (Youpin em ¥: informe o valor em R$).
 
 ## Instalação
 ```powershell
@@ -70,6 +72,7 @@ Com `MCP_TRANSPORT=http` o servidor fala streamable HTTP em `/mcp` e é o própr
    - `PUBLIC_URL` = `https://<seu-app>.up.railway.app` (sem barra no fim)
    - `MCP_OWNER_PASSWORD` = senha longa (mínimo 12 caracteres)
    - `PRICEMPIRE_API_KEY`
+   - opcional: `CSFLOAT_API_KEY` (crie em csfloat.com/profile → aba developer; marque a variável como "sealed" no Railway e mantenha saldo baixo na conta, pois a chave dá acesso à conta toda; apagar a variável desliga a consulta)
    - opcionais: `COWORK_TRIGGER_URL`, `COWORK_TRIGGER_TOKEN` (aviso na nuvem) e
      `PRICEMPIRE_CONFIG_TOML` (o conteúdo do seu `config.toml`, ex.: razões e `snapshots_per_day`)
 5. Conecte o cliente com a URL `https://<seu-app>.up.railway.app/mcp` (claude.ai: conector personalizado;
