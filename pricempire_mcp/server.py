@@ -495,7 +495,7 @@ def data_status(action: Literal["status", "refresh", "backtest"] = "status",
                 period: Literal["1d", "7d", "30d", "90d"] = "7d", force: bool = False) -> str:
     """Saúde do cache e da cota da API. status: chamadas usadas no mês, idade dos dados, bloqueios.
     refresh: ÚNICA forma manual de gastar cota (prices = snapshot do mercado inteiro, roda em segundo
-    plano; declining = top 100 em queda da Pricempire). backtest: retorno real 7/14 dias por veredito."""
+    plano, pode ser pedido 30 min depois do último, até 10 por dia; declining = top 100 em queda da Pricempire). backtest: retorno real 7/14 dias por veredito."""
     if action == "refresh" and (msg := write_denied()):
         return msg
     with closing(connect()) as conn:
@@ -507,9 +507,6 @@ def data_status(action: Literal["status", "refresh", "backtest"] = "status",
                                          f"subiu em {v['subiu_%']}%" for k, v in bt.items()))
         if action == "refresh":
             if target == "prices":
-                if not snapshot.snapshot_due(conn) and not force:
-                    return wrap(conn, "Snapshot ainda recente. force=true ignora isso (mas nunca o mínimo de 4h; "
-                                      "force também libera chamadas acima de 900/mês).")
                 if snapshot.lease_active(conn):
                     return wrap(conn, "Já tem um snapshot sendo baixado.")
                 try:  # same gate the download will hit, run now so the user gets the real reason

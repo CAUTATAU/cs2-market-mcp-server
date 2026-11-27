@@ -51,8 +51,8 @@ def test_auto_stops_at_700(conn):
 
 def test_prices_min_gap(conn):
     fill_ledger(conn, 1, endpoint=api.PRICES, ago=timedelta(hours=3))
-    with pytest.raises(api.QuotaError):
-        api.request(conn, "GET", api.PRICES, client=client(), force=True)
+    with pytest.raises(api.QuotaError):  # automatic snapshots keep the 4h gap (manual: see test_manual_*)
+        api.request(conn, "GET", api.PRICES, reason="auto", client=client(), force=True)
 
 
 def test_failed_calls_still_count(conn):
@@ -138,3 +138,30 @@ def test_missing_key(conn, monkeypatch):
     monkeypatch.delenv("PRICEMPIRE_API_KEY")
     with pytest.raises(api.QuotaError):
         api.request(conn, "GET", "/a", client=client())
+
+
+def _prices_row(conn, minutes_ago, reason):
+    conn.execute("INSERT INTO call_ledger(ts_utc, endpoint, reason, status) VALUES(?,?,?,200)",
+                 (iso(utcnow() - timedelta(minutes=minutes_ago)), api.PRICES, reason))
+
+
+def test_manual_snapshot_needs_only_30_min(conn):
+    _prices_row(conn, 29, "auto")
+    with pytest.raises(api.QuotaError, match="30 min"):
+        api.check(conn, api.PRICES, reason="manual")
+    conn.execute("DELETE FROM call_ledger")
+    _prices_row(conn, 31, "auto")
+    api.check(conn, api.PRICES, reason="manual")  # allowed
+    with pytest.raises(api.QuotaError, match="4h"):
+        api.check(conn, api.PRICES, reason="auto")  # the automatic one still waits 4h
+
+
+def test_manual_snapshots_capped_per_day(conn):
+    now = utcnow()
+    if now.hour == 0 and now.minute < 40:
+        pytest.skip("rows would spill into yesterday (UTC)")
+    for i in range(api.MANUAL_PRICES_PER_DAY):
+        conn.execute("INSERT INTO call_ledger(ts_utc, endpoint, reason, status) VALUES(?,?,?,200)",
+                     (iso(now.replace(hour=0, minute=1, second=i)), api.PRICES, "manual"))
+    with pytest.raises(api.QuotaError, match="por dia"):
+        api.check(conn, api.PRICES, reason="manual")

@@ -19,7 +19,9 @@ MONTHLY_LIMIT = 1000
 WARN_AT, AUTO_STOP_AT, FORCE_AT, HARD_STOP_AT = 500, 700, 900, 950
 AUTO_PER_DAY = 12
 MIN_GAP_S = 2.0
-PRICES_MIN_GAP = timedelta(hours=4)
+PRICES_MIN_GAP = timedelta(hours=4)  # between automatic snapshots
+MANUAL_PRICES_GAP = timedelta(minutes=30)  # a snapshot asked for in the chat
+MANUAL_PRICES_PER_DAY = 10
 
 _sleep = time.sleep  # patched in tests
 
@@ -79,8 +81,16 @@ def _reserve(conn, endpoint, params, reason, force, dry=False) -> int | None:
         if endpoint == PRICES and reason != "probe":
             last_ok = conn.execute("SELECT MAX(ts_utc) FROM call_ledger WHERE endpoint=? AND "
                                    "(status IS NULL OR status BETWEEN 200 AND 299)", (PRICES,)).fetchone()[0]
-            if last_ok and now - parse_ts(last_ok) < PRICES_MIN_GAP:
-                raise QuotaError(f"Último snapshot em {last_ok}; intervalo mínimo é 4h.")
+            gap = MANUAL_PRICES_GAP if reason == "manual" else PRICES_MIN_GAP
+            if last_ok and now - parse_ts(last_ok) < gap:
+                raise QuotaError(f"Último snapshot em {last_ok}; intervalo mínimo é "
+                                 f"{'30 min para pedidos manuais' if reason == 'manual' else '4h'}.")
+            if reason == "manual":
+                day_start = iso(now.replace(hour=0, minute=0, second=0, microsecond=0))
+                n = conn.execute("SELECT COUNT(*) FROM call_ledger WHERE endpoint=? AND reason='manual' AND ts_utc>=?",
+                                 (PRICES, day_start)).fetchone()[0]
+                if n >= MANUAL_PRICES_PER_DAY:
+                    raise QuotaError(f"Limite de {MANUAL_PRICES_PER_DAY} snapshots manuais por dia (UTC) atingido.")
         if reason == "auto" and endpoint != PRICES:
             dup = conn.execute("SELECT 1 FROM call_ledger WHERE endpoint=? AND params_json=? AND ts_utc>=? AND "
                                "(status IS NULL OR status BETWEEN 200 AND 299)",
