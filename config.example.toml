@@ -12,8 +12,8 @@ card_iof = 3.5
 pix = 1.5
 balance = 0.0
 
-# ratio_buy / ratio_sell = preço típico nesse mercado ÷ ask do Buff163.
-# Depois de 3 trades registradas por mercado e lado, o MCP usa a razão real das suas trades.
+# ratio_buy = ponto de partida do que você paga nesse mercado ÷ ask do Buff163, até haver preços reais
+# (observed_price_brl no assess_buy ou compras no record_trade). ratio_sell = quanto abaixo do menor anúncio se vende.
 [markets.csfloat]
 sell_fee = 2.0
 withdraw = 2.5

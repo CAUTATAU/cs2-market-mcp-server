@@ -25,8 +25,8 @@ load_dotenv()
 DATA_DIR = Path(os.environ.get("PRICEMPIRE_MCP_HOME") or Path(os.environ.get("APPDATA", Path.home())) / "pricempire-mcp")
 
 # Fee/ratio numbers are rough estimates — edit config.toml with what you really pay.
-# ratio_buy/ratio_sell = typical price on that market / Buff163 lowest ask. Replaced by your own
-# trades once you have >= 3 per market and side (see record_trade).
+# ratio_buy = starting point for what you pay on that market / Buff163 lowest ask, used until real prices
+# arrive (observed_price_brl in assess_buy, or record_trade buys). ratio_sell = how far below the Buff ask you sell.
 DEFAULTS = {
     "user_markets": ["csfloat", "csmoney", "youpin", "buffmarket"],
     "default_buy_market": "csfloat",

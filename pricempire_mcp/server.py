@@ -39,9 +39,11 @@ if HTTP:
 INSTRUCTIONS = (
         "Ferramentas de mercado de skins CS2 com dados da Pricempire (tier Trader: só Buff163 e Skins.com). "
         "Preços em BRL. Todas as consultas usam um cache local (0 chamadas de API); só data_status(action='refresh') "
-        "gasta cota (1.000/mês). Preços em CSFloat/csmoney/Youpin são ESTIMADOS a partir do Buff; peça ao usuário "
-        "o preço que ele vê no mercado (observed_price_brl) antes de afirmar que algo é bom negócio. Nada aqui é "
-        "recomendação financeira.")
+        "gasta cota (1.000/mês). Preços em CSFloat/csmoney/Youpin são ESTIMADOS a partir do Buff "
+        "(cada linha diz a origem: padrão do config, aprendido de preços reais ou preço informado); peça ao usuário "
+        "o preço que ele vê no mercado (observed_price_brl) antes de afirmar que algo é bom negócio. Esse preço "
+        "informado, e as compras registradas, ensinam a estimativa: vira a referência do item por 14 dias e entra "
+        "na média do mercado. Nada aqui é recomendação financeira.")
 mcp = MCPServer("pricempire", instructions=INSTRUCTIONS, **_auth)
 if HTTP:
     oauth.setup(mcp, _provider)
@@ -133,7 +135,8 @@ def cell(name: str) -> str:
 def price(query: str) -> str:
     """Preço atual de uma skin CS2 (ex.: "redline ft", "karambit doppler fn", "st ak vulcan mw").
     Mostra ask do Buff163 e Skins.com em BRL, nº de anúncios (liquidez), medianas 7/30/90d e preço
-    estimado de compra/venda líquida nos mercados do usuário. Usa o cache: 0 chamadas de API."""
+    estimado de compra/venda líquida nos mercados do usuário, com a origem de cada razão vs Buff
+    (padrão do config, aprendido, preço informado). Usa o cache: 0 chamadas de API."""
     cfg = config.load()
     with closing(connect()) as conn:
         if msg := no_data(conn):
@@ -161,7 +164,7 @@ def price(query: str) -> str:
             rb, cb = analysis.ratio(cfg, ratios, q, m, "buy")
             rs, cs = analysis.ratio(cfg, ratios, q, m, "sell")
             net = q["A"] * rs * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100)
-            tag = f"compra: {cb}; venda: {cs}"
+            tag = f"compra: {cb}; venda: {cs}" + ("; informe o preço real" if "config" in cb else "")
             extra = " — saldo Steam, não é dinheiro" if m == "steam" else ""
             lines.append(f"- {m}: {brl(q['A'] * rb * rate)} / {brl(net * rate)} ({tag}){extra}")
         owned = pf.open_qty(conn, item["id"])
@@ -217,7 +220,7 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
     """Veredito para UMA skin: COMPRA CANDIDATA / ESPERAR / EVITAR (faca caindo ou armadilha) /
     DADOS INSUFICIENTES, com todos os números (sinais, edge líquido após taxas e IOF, break-even,
     risco nos ~7 dias de trade protection). Passe observed_price_brl = preço que o usuário vê no
-    mercado de compra. Com my_buy_price_brl avalia uma posição que ele já tem (segurar ou vender). 0 chamadas."""
+    mercado de compra (com permissão de escrita ele é guardado e ensina a estimativa). Com my_buy_price_brl avalia uma posição que ele já tem (segurar ou vender). 0 chamadas."""
     cfg = config.load()
     market = market or cfg["default_buy_market"]
     exit_market = exit_market or market
@@ -233,10 +236,18 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
         analysis.attach_history(conn, quotes)
         q = quotes.get(item["id"], {"name": item["name"]})
         ratios = analysis.market_ratios(conn)
+        observed_usd = observed_price_brl / rate if observed_price_brl else None
         r = analysis.evaluate(q, cfg, ratios, rate, buy_market=market, exit_market=exit_market,
-                              funding=funding, observed_usd=observed_price_brl / rate if observed_price_brl else None,
+                              funding=funding, observed_usd=observed_usd,
                               declining=analysis.declining_names(conn), backtest_ready=analysis.backtest_ready(conn))
         lines = [f"## {q['name']}", f"**{r['verdict']}** — {r['reason']} _(veredito de entrada)_"]
+        if observed_usd:  # after the model is built, so the typed price does not feed its own verdict
+            if write_denied():
+                lines.append("ℹ️ Preço informado não aprendido: conexão somente leitura.")
+            elif analysis.observe(conn, q, market, observed_usd, "user") is None:
+                lines.append("ℹ️ Preço informado não aprendido: fora de 0,6–1,6× o Buff, Buff desatualizado ou mercado Buff.")
+            else:
+                conn.commit()
         if my_buy_price_brl and q.get("A"):
             mk = cfg["markets"][exit_market]
             net_now = q["A"] * analysis.ratio(cfg, ratios, q, exit_market, "sell")[0] * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100) * rate
@@ -244,6 +255,9 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
                          f"({pct((net_now / my_buy_price_brl - 1) * 100)}).")
         if "edge" in r:
             e, s = r["edge"], r["signals"]
+            buy_tag = ("(preço informado)" if observed_usd else
+                       "(ESTIMADO: padrão do config)" if e["buy_src"] == "padrão do config" else
+                       f"(ESTIMADO: Buff × {e['p_buy'] / q['A']:.2f}, {e['buy_src']})" if e["estimated"] else "")
             if q.get("A"):
                 analysis.log_verdict(conn, item["id"], "assess_buy", r, q["A"])
             lines += [
@@ -259,8 +273,8 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
                 lines.append("Sem dados ainda: " + "; ".join(r["na"]))
             lines += [
                 f"\n**Conta ({market} → {exit_market}, funding {funding})**",
-                f"Compra: {brl(e['p_buy'] * rate)} {'(ESTIMADO a partir do Buff)' if e['estimated'] else ''} → custo total {brl(e['cost_in'] * rate)}",
-                f"Saída alvo (mediana, líquida): {brl(e['exit_target'] * rate)} → edge {pct(e['edge_target'] * 100)}; ajustado à tendência {pct(e['edge_adj'] * 100)}",
+                f"Compra: {brl(e['p_buy'] * rate)} {buy_tag} → custo total {brl(e['cost_in'] * rate)}",
+                f"Saída alvo (mediana, líquida; razão: {e['exit_src']}): {brl(e['exit_target'] * rate)} → edge {pct(e['edge_target'] * 100)}; ajustado à tendência {pct(e['edge_adj'] * 100)}",
                 f"Saída rápida (~8% abaixo do ask): {brl(e['exit_quick'] * rate)} → {pct(e['edge_quick'] * 100)}",
                 f"Break-even de venda: {brl(e['break_even'] * rate)} · preço possível em 8 dias se a tendência seguir: {brl(e['downside_8d'] * rate)}",
             ]
@@ -306,8 +320,13 @@ def record_trade(side: Literal["buy", "sell"], query: str, unit_price: float, ma
             return wrap(conn, f"Não registrado: {e}")
         lines = [f"Registrado #{t['id']}: {side} {qty}× **{item['name']}** a {unit_price:.2f} {currency} em {market} "
                  f"(câmbio {t['fx']:.4f}).", f"Posição aberta agora: {pf.open_qty(conn, item['id'])}."]
-        if t["ratio_sample"]:
-            lines.append(f"Preço vs Buff ask: {t['ratio_sample']:.3f}.")
+        rs = t["ratio_sample"]
+        if rs and side == "buy" and analysis.BAND[0] <= rs <= analysis.BAND[1]:
+            lines.append(f"Preço vs Buff ask: {rs:.2f}×; vira a referência do item em {market} por "
+                         f"{analysis.ITEM_DAYS} dias e entra na média do mercado.")
+        elif rs:
+            lines.append(f"Preço vs Buff ask: {rs:.2f}×" + (", fora de 0,6–1,6× o Buff, não usado." if not
+                         analysis.BAND[0] <= rs <= analysis.BAND[1] else "; só compras ensinam a estimativa."))
         return wrap(conn, "\n".join(lines))
 
 
@@ -478,10 +497,18 @@ def data_status(action: Literal["status", "refresh", "backtest"] = "status",
                              (utcnow().replace(day=1, hour=0, minute=0, second=0).isoformat(timespec="seconds"),)).fetchall()
         days = conn.execute("SELECT COUNT(DISTINCT day) FROM daily").fetchone()[0]
         blocked = kv_get(conn, "blocked_until")
+        cfg = config.load()
+        ratios = analysis.market_ratios(conn)
+        est = []
+        for m in cfg["user_markets"]:
+            if m in cfg["markets"]:
+                rb, cb = analysis.ratio(cfg, ratios, {}, m, "buy")
+                est.append(f"{m} {rb:.2f}× ({cb})".replace(".", ","))
         lines = [f"**Cota**: {u['month']} no mês (UTC) · {u['rolling30']} em 30 dias · limite 1000 "
                  f"(aviso {api.WARN_AT}, automáticas param em {api.AUTO_STOP_AT}, recusa total em {api.HARD_STOP_AT}).",
                  "Por endpoint: " + (", ".join(f"{e} [{r}] {n}" for e, r, n in by_ep) or "nenhuma"),
                  f"**Snapshots**: {snaps[0]} · último há {_age(snaps[1])} · {snaps[2] or 0} itens · {days} dias de histórico local.",
+                 "**Estimativa (× ask Buff)**: " + "; ".join(est),
                  "Listas: " + (", ".join(f"{k} {p} há {_age(t)}" for k, p, t in lists) or "nenhuma")]
         if blocked and utcnow() < parse_ts(blocked):
             lines.append(f"⛔ API bloqueada até {blocked} ({kv_get(conn, 'lock_kind')}).")

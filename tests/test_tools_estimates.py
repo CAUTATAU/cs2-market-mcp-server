@@ -1,0 +1,63 @@
+import pytest
+
+from pricempire_mcp import db, server, snapshot
+from tests.conftest import price_entry
+
+NAME = "Scarlet Shamagh FT"
+FULL = "Sport Gloves | Scarlet Shamagh (Field-Tested)"
+
+
+@pytest.fixture
+def tool(conn, tmp_path, monkeypatch):
+    """Server tools reading the test DB; item at US$ 20 (R$ 100 at the test rate of 5)."""
+    snapshot.ingest(conn, [price_entry(FULL, 2000)])
+    monkeypatch.setattr(server, "connect", lambda: db.connect(tmp_path / "t.sqlite"))
+    return conn
+
+
+def obs_count(conn):
+    return conn.execute("SELECT COUNT(*) FROM market_obs").fetchone()[0]
+
+
+def line(out, start):
+    return next(ln for ln in out.splitlines() if ln.startswith(start))
+
+
+def test_typed_price_learned_only_with_write_scope(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: "sem permissão")
+    out = server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
+    assert "não aprendido" in out and obs_count(tool) == 0
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    out = server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
+    assert "(preço informado)" in out and "não aprendido" not in out
+    assert tool.execute("SELECT src FROM market_obs").fetchall()[0][0] == "user"
+
+
+def test_model_built_before_storing_typed_price(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    base = line(server.assess_buy(NAME, market="csfloat"), "Saída alvo")
+    out = server.assess_buy(NAME, market="csfloat", observed_price_brl=130)
+    assert line(out, "Saída alvo").split("→")[0] == base.split("→")[0]  # own price must not move the exit
+    assert "R$ 130,00" in line(out, "Compra")
+    assert line(server.assess_buy(NAME, market="csfloat"), "Saída alvo") != base  # next call has learned it
+    low = server.assess_buy(NAME, market="csfloat", observed_price_brl=100)
+    assert line(low, "Saída alvo").split("→")[1] != line(out, "Saída alvo").split("→")[1]
+
+
+def test_price_shows_origin_labels(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    assert "padrão do config" in line(server.price(NAME), "- csfloat")
+    server.assess_buy(NAME, market="csfloat", observed_price_brl=120)
+    assert "preço informado" in line(server.price(NAME), "- csfloat")
+
+
+def test_record_trade_reports_ratio_and_band(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    ok = server.record_trade("buy", FULL, 110, "csfloat")
+    assert "vira a referência" in ok
+    bad = server.record_trade("buy", FULL, 200, "csfloat")
+    assert "não usado" in bad
+
+
+def test_data_status_shows_estimate_line(tool):
+    assert "Estimativa (× ask Buff)" in server.data_status()

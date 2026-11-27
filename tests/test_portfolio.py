@@ -96,7 +96,8 @@ def test_buy_trades_teach_sell_trades_and_outliers_do_not(conn):
     portfolio.record_trade(conn, cfg, side="buy", item_id=iid, qty=3, unit_price=90.0, market="csfloat")  # 18 USD
     before = analysis.market_ratios(conn)
     assert analysis.ratio(cfg, before, quote, "csfloat", "buy")[1].startswith("sua compra")
-    r0 = analysis.ratio(cfg, before, quote, "csfloat", "buy")[0]
-    portfolio.record_trade(conn, cfg, side="sell", item_id=iid, qty=1, unit_price=50.0, market="csfloat")
+    r0, before_label = analysis.ratio(cfg, before, quote, "csfloat", "buy")
+    portfolio.record_trade(conn, cfg, side="sell", item_id=iid, qty=1, unit_price=90.0, market="csfloat")  # in band
+    assert analysis.ratio(cfg, analysis.market_ratios(conn), quote, "csfloat", "buy") == (r0, before_label)
     portfolio.record_trade(conn, cfg, side="buy", item_id=iid, qty=1, unit_price=200.0, market="csfloat")  # 2x ask
     assert analysis.ratio(cfg, analysis.market_ratios(conn), quote, "csfloat", "buy")[0] == r0

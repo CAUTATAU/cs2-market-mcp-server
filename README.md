@@ -9,8 +9,9 @@ MCP local (Python) que deixa o Claude responder "quanto vale X?", "o que caiu de
 
 **Limites do tier Trader (verificados):**
 - Preços vêm **só do Buff163 e do Skins.com**. A API recusa outras fontes com HTTP 400, e não tem bid nem volume.
-- Preços em CSFloat, csmoney e Youpin são **estimados** a partir do Buff. Quando você registra trades, a estimativa passa a usar a razão real das suas operações.
-- Para uma decisão de compra, informe ao `assess_buy` o preço que você está vendo no mercado.
+- Preços em CSFloat, csmoney e Youpin são **estimados** a partir do Buff. Cada linha mostra a origem da razão (padrão do config, aprendido de n itens, preço informado, sua compra). Os números do config são só o ponto de partida: preços reais passam a valer sozinhos.
+- Para uma decisão de compra, informe ao `assess_buy` o preço que você está vendo no mercado (`observed_price_brl`).
+- **Como ensinar a estimativa:** com permissão de escrita, o preço informado (e cada compra registrada com `record_trade`) vira a referência daquele item no mercado por 14 dias e entra na média do mercado (mediana, 90 dias; só preços entre 0,6× e 1,6× o Buff, com Buff atualizado). Fora disso o preço é ignorado e a resposta avisa "não aprendido". Conexão somente leitura não ensina.
 
 ## Instalação
 ```powershell
