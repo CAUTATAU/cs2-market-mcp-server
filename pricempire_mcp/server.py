@@ -71,6 +71,10 @@ def brl(v):
     return f"R$ {s}"
 
 
+def ratio_fmt(v, digits=2):
+    return f"{v:.{digits}f}".replace(".", ",")
+
+
 def pct(v, signed=True):
     return "n/a" if v is None else (f"{v:+.1f}%" if signed else f"{v:.1f}%").replace(".", ",")
 
@@ -164,7 +168,7 @@ def price(query: str) -> str:
             rb, cb = analysis.ratio(cfg, ratios, q, m, "buy")
             rs, cs = analysis.ratio(cfg, ratios, q, m, "sell")
             net = q["A"] * rs * (1 - mk["sell_fee"] / 100) * (1 - mk["withdraw"] / 100)
-            tag = f"compra: {cb}; venda: {cs}" + ("; informe o preço real" if "config" in cb else "")
+            tag = f"compra: {cb.replace('config', 'config — informe o preço real') if 'config' in cb else cb}; venda: {cs}"
             extra = " — saldo Steam, não é dinheiro" if m == "steam" else ""
             lines.append(f"- {m}: {brl(q['A'] * rb * rate)} / {brl(net * rate)} ({tag}){extra}")
         owned = pf.open_qty(conn, item["id"])
@@ -209,7 +213,10 @@ def find_dips(window: Literal["7d", "30d", "90d"] = "30d", min_drop_pct: float =
             body += "\nDescartados: " + "; ".join(f"{k} ({v})" for k, v in skipped.most_common(6)) + "."
         body += ("\n⚠️padrão = preço depende de fase/padrão/float; o ask é o exemplar mais barato."
                  "\nUse assess_buy nos melhores para ver os números completos. "
-                 "Heurística ainda não validada por backtest; preços fora do Buff são estimativas.")
+                 "Heurística ainda não validada por backtest.\n"
+                 "Preços fora do Buff são estimativas: preço real do item nos últimos 14 dias, senão média aprendida "
+                 "do mercado, senão padrão do config. Informe o preço que você vê (assess_buy com observed_price_brl) "
+                 "para ensinar a estimativa.")
         return wrap(conn, body)
 
 
@@ -257,7 +264,7 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
             e, s = r["edge"], r["signals"]
             buy_tag = ("(preço informado)" if observed_usd else
                        "(ESTIMADO: padrão do config)" if e["buy_src"] == "padrão do config" else
-                       f"(ESTIMADO: Buff × {e['p_buy'] / q['A']:.2f}, {e['buy_src']})" if e["estimated"] else "")
+                       f"(ESTIMADO: Buff × {ratio_fmt(e['p_buy'] / q['A'])}, {e['buy_src']})" if e["estimated"] else "")
             if q.get("A"):
                 analysis.log_verdict(conn, item["id"], "assess_buy", r, q["A"])
             lines += [
@@ -322,11 +329,11 @@ def record_trade(side: Literal["buy", "sell"], query: str, unit_price: float, ma
                  f"(câmbio {t['fx']:.4f}).", f"Posição aberta agora: {pf.open_qty(conn, item['id'])}."]
         rs = t["ratio_sample"]
         if rs and side == "buy" and analysis.BAND[0] <= rs <= analysis.BAND[1]:
-            lines.append(f"Preço vs Buff ask: {rs:.2f}×; vira a referência do item em {market} por "
+            lines.append(f"Preço vs Buff ask: {ratio_fmt(rs, 3)} — vira a referência do item em {market} por "
                          f"{analysis.ITEM_DAYS} dias e entra na média do mercado.")
         elif rs:
-            lines.append(f"Preço vs Buff ask: {rs:.2f}×" + (", fora de 0,6–1,6× o Buff, não usado." if not
-                         analysis.BAND[0] <= rs <= analysis.BAND[1] else "; só compras ensinam a estimativa."))
+            lines.append(f"Preço vs Buff ask: {ratio_fmt(rs, 3)} — " + ("fora de 0,6–1,6× o Buff, não usado." if not
+                         analysis.BAND[0] <= rs <= analysis.BAND[1] else "só compras ensinam a estimativa."))
         return wrap(conn, "\n".join(lines))
 
 
@@ -503,7 +510,8 @@ def data_status(action: Literal["status", "refresh", "backtest"] = "status",
         for m in cfg["user_markets"]:
             if m in cfg["markets"]:
                 rb, cb = analysis.ratio(cfg, ratios, {}, m, "buy")
-                est.append(f"{m} {rb:.2f}× ({cb})".replace(".", ","))
+                n = sum(1 for k in ratios if k[0] == "item" and k[1] == m)
+                est.append(f"{m} {ratio_fmt(rb)}× ({cb}; {n} item(ns) com preço próprio)")
         lines = [f"**Cota**: {u['month']} no mês (UTC) · {u['rolling30']} em 30 dias · limite 1000 "
                  f"(aviso {api.WARN_AT}, automáticas param em {api.AUTO_STOP_AT}, recusa total em {api.HARD_STOP_AT}).",
                  "Por endpoint: " + (", ".join(f"{e} [{r}] {n}" for e, r, n in by_ep) or "nenhuma"),

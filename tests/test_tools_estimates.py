@@ -61,3 +61,15 @@ def test_record_trade_reports_ratio_and_band(tool, monkeypatch):
 
 def test_data_status_shows_estimate_line(tool):
     assert "Estimativa (× ask Buff)" in server.data_status()
+
+
+def test_fix_round_wording_and_footer(tool, monkeypatch):
+    monkeypatch.setattr(server, "write_denied", lambda: None)
+    assert "padrão do config — informe o preço real" in line(server.price(NAME), "- csfloat")
+    assert "(ESTIMADO: padrão do config)" in server.assess_buy(NAME, market="csfloat")
+    assert "senão média aprendida" in server.find_dips(min_drop_pct=0)
+    assert "0 item(ns) com preço próprio" in line(server.data_status(), "**Estimativa")
+    ok = server.record_trade("buy", FULL, 110, "csfloat")
+    assert "Preço vs Buff ask: 1,100 — vira a referência" in ok
+    assert "csfloat 1,06× (aprendido de 1 item(ns)" in server.data_status() and "1 item(ns) com preço próprio" in server.data_status()
+    assert "Preço vs Buff ask: 2,000 — fora de 0,6–1,6× o Buff, não usado." in server.record_trade("buy", FULL, 200, "csfloat")
