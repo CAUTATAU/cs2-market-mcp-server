@@ -109,8 +109,10 @@ cota é gasta em dobro e os avisos chegam duplicados:
 | `price` | Preço atual em BRL, nº de anúncios, medianas 7/30/90d e estimativa nos seus mercados | 0 |
 | `find_dips` | Varre o mercado: o que caiu abaixo da própria mediana, sem armadilhas, ranqueado | 0 |
 | `assess_buy` | Veredito COMPRA CANDIDATA / ESPERAR / EVITAR / DADOS INSUFICIENTES, com a conta completa | 0 |
-| `record_trade` | Registra compra ou venda (FIFO), com taxa, IOF e custo fixo | 0 |
-| `portfolio` | Posições, P&L em BRL separado em variação do item e do câmbio, trade protection | 0 |
+| `record_trade` | Registra compra ou venda (FIFO), com taxa, IOF e custo fixo; `float_value`/`seed`/`phase` guardam um exemplar e a venda dele baixa o lote certo | 0 |
+| `portfolio` | Posições, P&L em BRL separado em variação do item e do câmbio, trade protection, exemplares com float/seed | 0 |
+| `sell_plan` | Por posição: líquido em venda rápida, melhor saída hoje e alvo conservador vs seu custo, dias de posse e tendência | 0 |
+| `category_index` | Tendência de facas ou luvas (ou de um recorte, ex.: "scarlet shamagh"): mediana entre itens, quem mais subiu e caiu | 0 |
 | `import_steam_inventory` | Importa o inventário público da Steam (datas de trade protection) | 0 Pricempire |
 | `alerts` | Alertas de preço locais, checados a cada snapshot | 0 |
 | `data_status` | Cota, idade do cache, `refresh` manual, `backtest` dos vereditos | 0 / 1 |

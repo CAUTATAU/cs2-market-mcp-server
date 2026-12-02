@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS verdict_log(
 """
 
 
+EXEMPLAR_COLS = (("float_val", "REAL"), ("seed", "INTEGER"), ("phase", "TEXT"))
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -76,6 +79,13 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
     conn.executescript(SCHEMA)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(trades)")}
+    for col, typ in EXEMPLAR_COLS:  # exemplar fields added after the first release: old databases need the ALTER
+        if col not in have:
+            try:
+                conn.execute(f"ALTER TABLE trades ADD COLUMN {col} {typ}")
+            except sqlite3.OperationalError:  # another process added it between our check and the ALTER
+                pass
     return conn
 
 

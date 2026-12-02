@@ -391,6 +391,32 @@ def scan(conn, cfg, fx_rate, *, window="30d", min_drop_pct=10.0, price_min_usd=N
     return rows[:limit], skipped, len(cands)
 
 
+def category_trend(conn, cfg, cls, name_filter=None):
+    """Market-wide trend of a category from the Buff medians already in the snapshot (works from day one, no local
+    history needed). Median over items of ask/7d/30d/90d changes; thin or cheap items are left out as noise."""
+    words = [w for w in (name_filter or "").lower().replace("|", " ").split() if w]
+    rows = []
+    for q in load_quotes(conn).values():
+        A, M7, M30, M90 = (q.get(k) for k in ("A", "M7", "M30", "M90"))
+        if q["cls"] != cls or not (A and M7 and M30 and M90) or q.get("N", 0) < 5 or A < cfg["min_price_usd"]:
+            continue
+        if not fresh_ask(q) or any(w not in q["name"].lower() for w in words):
+            continue
+        rows.append({"name": q["name"], "N": q["N"], "ask_vs_30d": A / M30 - 1, "t7v30": M7 / M30 - 1, "t30v90": M30 / M90 - 1})
+    if not rows:
+        return None
+
+    def agg(key):
+        vals = sorted(r[key] for r in rows)
+        return {"median": statistics.median(vals), "up": sum(v > 0.01 for v in vals) / len(vals),
+                "down": sum(v < -0.01 for v in vals) / len(vals)}
+    liquid = [r for r in rows if r["N"] >= 10]
+    by_long = sorted(liquid, key=lambda r: r["t30v90"])
+    return {"n": len(rows), "ask_vs_30d": agg("ask_vs_30d"), "t7v30": agg("t7v30"), "t30v90": agg("t30v90"),
+            "fallers": [r for r in by_long[:3] if r["t30v90"] < 0],
+            "risers": [r for r in by_long[::-1][:3] if r["t30v90"] > 0]}
+
+
 def backtest_ready(conn) -> bool:
     first = conn.execute("SELECT MIN(ts) FROM verdict_log").fetchone()[0]
     return bool(first) and utcnow() - parse_ts(first) >= timedelta(days=60)

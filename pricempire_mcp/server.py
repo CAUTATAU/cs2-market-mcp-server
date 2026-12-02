@@ -319,10 +319,14 @@ def assess_buy(query: str, market: Market | None = None, observed_price_brl: flo
 def record_trade(side: Literal["buy", "sell"], query: str, unit_price: float, market: Market,
                  qty: int = 1, currency: Literal["BRL", "USD"] = "BRL", date: str | None = None,
                  fee_pct: float | None = None, funding_pct: float | None = None,
-                 fixed_cost_brl: float = 0.0, note: str = "") -> str:
+                 fixed_cost_brl: float = 0.0, note: str = "", float_value: float | None = None,
+                 seed: int | None = None, phase: str | None = None) -> str:
     """Registra uma compra ou venda no portfólio local (FIFO). unit_price é o preço unitário pago/recebido
     (antes das taxas). date = AAAA-MM-DD (padrão hoje). fee_pct/funding_pct (IOF, spread) usam os padrões
-    do config se omitidos. Só compras fora do Buff ensinam a estimativa de preço do mercado. 0 chamadas."""
+    do config se omitidos. Só compras fora do Buff ensinam a estimativa de preço do mercado.
+    float_value (0–1), seed (pattern) e phase (texto livre, ex.: "Fade 95%") identificam UM exemplar (qty=1): na
+    compra ficam guardados; na venda, com float_value/seed, baixa exatamente aquele exemplar em vez do mais antigo.
+    Digite o float inteiro como na compra. 0 chamadas."""
     if msg := write_denied():
         return msg
     cfg = config.load()
@@ -346,11 +350,14 @@ def record_trade(side: Literal["buy", "sell"], query: str, unit_price: float, ma
         try:
             t = pf.record_trade(conn, cfg, side=side, item_id=item["id"], qty=qty, unit_price=unit_price,
                                 currency=currency, market=market, when=when, fee_pct=fee_pct,
-                                funding_pct=funding_pct, fixed_brl=fixed_cost_brl, note=note)
+                                funding_pct=funding_pct, fixed_brl=fixed_cost_brl, note=note,
+                                float_val=float_value, seed=seed, phase=phase)
         except ValueError as e:
             return wrap(conn, f"Não registrado: {e}")
-        lines = [f"Registrado #{t['id']}: {side} {qty}× **{item['name']}** a {unit_price:.2f} {currency} em {market} "
-                 f"(câmbio {t['fx']:.4f}).", f"Posição aberta agora: {pf.open_qty(conn, item['id'])}."]
+        ex = ", ".join(s for s in (f"float {float_value}" if float_value is not None else "",
+                                   f"seed {seed}" if seed is not None else "", phase or "") if s)
+        lines = [f"Registrado #{t['id']}: {side} {qty}× **{item['name']}**{f' ({ex})' if ex else ''} a {unit_price:.2f} "
+                 f"{currency} em {market} (câmbio {t['fx']:.4f}).", f"Posição aberta agora: {pf.open_qty(conn, item['id'])}."]
         if rs := t["ratio_sample"]:
             head = f"Preço vs Buff ask: {ratio_fmt(rs, 3)}"
             if side == "sell" or market == "buff":
@@ -395,11 +402,86 @@ def portfolio(mark: Literal["best_net_exit", "quick", "ask"] = "best_net_exit") 
             share = (top.get("value_brl") or 0) / total_v * 100
             if share > 25:
                 lines.append(f"⚠️ Concentração: {top['name']} é {pct(share, False)} do portfólio.")
+        ex = [(x["name"], e) for x in rows for e in x["exemplars"]]
+        if ex:
+            lines.append("\n**Exemplares registrados** (custo real de cada um):\n" + "\n".join(
+                f"- {x}: " + ", ".join(s for s in (f"float {e['float_val']}" if e["float_val"] is not None else "",
+                                                   f"seed {e['seed']}" if e["seed"] is not None else "", e["phase"] or "") if s)
+                + f" · custo {brl(e['cost_brl'])}" for x, e in ex))
         if any(x.get("pattern") for x in rows):
-            lines.append("⚠️ Itens sensíveis a padrão/fase estão marcados pelo exemplar mais barato.")
+            lines.append("⚠️ Itens sensíveis a padrão/fase estão marcados pelo exemplar mais barato; "
+                         "um exemplar com float/seed bom pode valer mais que o valor mostrado.")
         if p["no_cost"]:
             lines.append("\n**Na Steam sem custo registrado** (fora do P&L): " + ", ".join(
                 f"{x['name']} ×{x['qty']} ({brl(x['value_brl'])} no ask Buff)" for x in p["no_cost"][:15]))
+        return wrap(conn, "\n".join(lines))
+
+
+@mcp.tool()
+def category_index(category: Literal["knife", "glove"] = "knife", name_contains: str | None = None) -> str:
+    """Tendência do mercado de facas ou luvas inteiro (ou de um recorte: name_contains="scarlet shamagh",
+    "karambit", "doppler"). Mediana, entre os itens, de ask vs mediana 30d e das tendências 7d→30d e 30d→90d, com
+    % de itens subindo/caindo e os que mais subiram/caíram. Ignora itens baratos ou com poucos anúncios. Mostra
+    se a categoria está esquentando ou esfriando, não o preço de um exemplar. 0 chamadas."""
+    cfg = config.load()
+    with closing(connect()) as conn:
+        if msg := no_data(conn):
+            return msg
+        r = analysis.category_trend(conn, cfg, category, name_contains)
+        label = ("facas" if category == "knife" else "luvas") + (f" “{name_contains}”" if name_contains else "")
+        if not r:
+            return wrap(conn, f"Nenhum item de {label} com preço recente, ≥ 5 anúncios e ≥ US${cfg['min_price_usd']:.0f}.")
+
+        def line(name, a):
+            return (f"- {name}: mediana **{pct(a['median'] * 100)}** · {a['up'] * 100:.0f}% dos itens subindo, "
+                    f"{a['down'] * 100:.0f}% caindo")
+
+        def movers(rows):
+            return "; ".join(f"{cell(m['name'])} ({pct(m['t30v90'] * 100)}, {m['N']} anúncios)" for m in rows)
+        lines = [f"**{label}**: {r['n']} itens analisados (Buff163)",
+                 line("Ask de hoje vs mediana 30d", r["ask_vs_30d"]),
+                 line("Mediana 7d vs 30d (tendência curta)", r["t7v30"]),
+                 line("Mediana 30d vs 90d (tendência longa)", r["t30v90"])]
+        if r["risers"]:
+            lines.append("\nMais subiram (30d vs 90d, ≥ 10 anúncios): " + movers(r["risers"]))
+        if r["fallers"]:
+            lines.append("Mais caíram: " + movers(r["fallers"]))
+        lines.append("\n_Mediana entre itens: não pondera por valor. Item raro pode andar diferente da categoria._")
+        return wrap(conn, "\n".join(lines))
+
+
+@mcp.tool()
+def sell_plan() -> str:
+    """Plano de venda do que você guarda: para cada posição, líquido por unidade após taxas em três cenários
+    (venda rápida ~8% abaixo do ask; melhor saída hoje; alvo conservador na mediana 30/90d) contra o seu custo,
+    com dias de posse, tendência 7d→30d e 30d→90d e trade protection. Não diz "venda": mostra os números para
+    você decidir. O preço é o do menor ask do nome; exemplar com float/seed bom pode valer mais. 0 chamadas."""
+    cfg = config.load()
+    with closing(connect()) as conn:
+        rows, errors = pf.sell_plan(conn, cfg)
+        if not rows and not errors:
+            return wrap(conn, "Nenhuma posição aberta. Use record_trade.")
+        lines = ["| Item | Qtd | Custo médio | Venda rápida | Hoje (melhor saída) | Alvo conservador | Posse | 7d→30d / 30d→90d |",
+                 "|---|---|---|---|---|---|---|---|"]
+
+        def sc(r, k):
+            s = (r["scen"] or {}).get(k)
+            return f"{brl(s[0])} ({pct((s[0] / r['avg_cost_brl'] - 1) * 100)})" + (f" {s[1]}" if k != "quick" else "") if s else "—"
+        for r in sorted(rows, key=lambda r: -r["cost_brl"]):
+            prot = f" 🔒 até {r['protected_until'][:10]}" if r.get("protected_until") else ""
+            tr = f"{pct(r['trend7v30'] * 100) if r.get('trend7v30') is not None else 'n/a'} / {pct(r['trend30v90'] * 100)}" if r["scen"] else "—"
+            lines.append(f"| {cell(r['name'])}{prot} | {r['qty']} | {brl(r['avg_cost_brl'])} | {sc(r, 'quick')} | "
+                         f"{sc(r, 'now')} | {sc(r, 'target')} | {r['days']} d | {tr} |")
+        if any(not r["scen"] for r in rows):
+            lines.append("Sem preço/medianas recentes (—): " + ", ".join(r["name"] for r in rows if not r["scen"]))
+        if errors:
+            lines.append("⚠️ Histórico inconsistente: " + "; ".join(errors))
+        if any(r["exemplars"] for r in rows):
+            lines.append("⚠️ Há exemplares com float/seed: o preço é do exemplar mais barato do nome; confira o seu "
+                         "no mercado (assess_buy com observed_price_brl, ou o menor anúncio parecido).")
+        lines.append("Fora do Buff o preço é estimado (razão do config ou aprendida). "
+                     "Percentuais: líquido após taxas vs custo médio (com taxas e IOF da compra). "
+                     "Alvo = menor mediana 30/90d com desconto de liquidez; é uma conta, não uma previsão.")
         return wrap(conn, "\n".join(lines))
 
 
